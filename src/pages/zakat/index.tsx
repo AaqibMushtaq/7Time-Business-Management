@@ -34,6 +34,7 @@ import { SettingsModal } from "./SettingsModal"
 import { HistoricalRatesChart } from "./HistoricalRatesChart"
 import { ManualIbjaModal } from "./ManualIbjaModal"
 import { SrinagarResaleModal } from "./SrinagarResaleModal"
+import { ZakatFinancialSummary } from "./ZakatFinancialSummary"
 import {
   Coins,
   Plus,
@@ -524,6 +525,9 @@ export default function ZakatPage() {
         />
       </div>
 
+      {/* 3b. Category-Wise Asset Summary & Overall Financial Summary */}
+      <ZakatFinancialSummary evaluation={evaluation} entries={entries} />
+
       {/* 4. Tab Navigation */}
       <div className="flex border-b border-slate-200">
         <button
@@ -563,7 +567,7 @@ export default function ZakatPage() {
         <div className="space-y-4">
           {/* Category Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-            {["ALL", "CASH", "BANK", "GOLD", "SILVER", "BUSINESS_INVENTORY", "RECEIVABLES_STRONG", "LIABILITIES_IMMEDIATE"].map(
+            {["ALL", "BANK", "CASH", "DIGITAL_WALLET", "GOLD", "SILVER", "BUSINESS_INVENTORY", "INVESTMENTS", "RECEIVABLES_STRONG", "OTHER_ASSET", "LIABILITIES_IMMEDIATE"].map(
               (cat) => (
                 <button
                   key={cat}
@@ -673,6 +677,13 @@ export default function ZakatPage() {
             <div className="text-xl font-black text-slate-900">
               ₹{(balances?.cashAndBank ?? 0).toLocaleString("en-IN")}
             </div>
+            {(balances?.bankBalance !== undefined || balances?.cashBalance !== undefined || balances?.digitalWalletBalance !== undefined) && (
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 pt-1">
+                <span>Bank: <strong>₹{(balances?.bankBalance ?? 0).toLocaleString("en-IN")}</strong></span>
+                <span>Cash: <strong>₹{(balances?.cashBalance ?? 0).toLocaleString("en-IN")}</strong></span>
+                <span>Wallet: <strong>₹{(balances?.digitalWalletBalance ?? 0).toLocaleString("en-IN")}</strong></span>
+              </div>
+            )}
             <p className="text-[11px] text-slate-500 leading-relaxed">
               Immediate currency holdings on hand, in bank accounts, and digital wallets.
             </p>
@@ -709,12 +720,32 @@ export default function ZakatPage() {
           </div>
 
           <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-2">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Investments & Shares</span>
+            <div className="text-xl font-black text-slate-900">
+              ₹{(balances?.investments ?? 0).toLocaleString("en-IN")}
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Zakatable investment funds, shares, and liquid capital holdings.
+            </p>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-2">
             <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Strong Receivables</span>
             <div className="text-xl font-black text-slate-900">
               ₹{(balances?.strongReceivables ?? 0).toLocaleString("en-IN")}
             </div>
             <p className="text-[11px] text-slate-500 leading-relaxed">
               Money lent or goods sold on credit expected to be recovered.
+            </p>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-2">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Other Eligible Assets</span>
+            <div className="text-xl font-black text-slate-900">
+              ₹{(balances?.otherEligibleAssets ?? 0).toLocaleString("en-IN")}
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Other zakatable assets recorded in your ledger.
             </p>
           </div>
 

@@ -35,14 +35,10 @@ export function useModuleAccess() {
   const loading = user ? (auth?.loading ?? false) : false
   const entitlements = auth?.entitlements ?? EMPTY_ENTITLEMENTS
 
-  // Super Admin identification:
-  // 1. Explicit auth.isAdmin
-  // 2. Profile system_role is SUPER_ADMIN
-  // 3. User email is admin or contains admin (for mock/test environments)
+  // Super Admin identification: strictly derived from verified auth/profile role
   const isAdmin = Boolean(
     auth?.isAdmin ||
-    profile?.system_role === "SUPER_ADMIN" ||
-    (user?.email && (user.email === "admin@7time.com" || user.email.toLowerCase().includes("admin")))
+    profile?.system_role === "SUPER_ADMIN"
   )
 
   const hasModule = useCallback(

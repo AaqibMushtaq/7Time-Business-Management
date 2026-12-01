@@ -67,6 +67,9 @@ export interface WealthEntry {
 }
 
 export interface AssetBalanceSummary {
+  cashBalance?: number
+  bankBalance?: number
+  digitalWalletBalance?: number
   cashAndBank: number
   goldValuation: number
   silverValuation: number
@@ -321,6 +324,9 @@ export function calculateAssetBalances(
     ? entries.filter((e) => e.entryDate <= asOfDate)
     : entries
 
+  let cashBalanceRaw = 0
+  let bankBalanceRaw = 0
+  let digitalWalletBalanceRaw = 0
   let cashAndBank = 0
   let goldValuationHistorical = 0
   let silverValuationHistorical = 0
@@ -347,14 +353,19 @@ export function calculateAssetBalances(
       case "CASH":
       case "BANK":
       case "DIGITAL_WALLET": {
+        let delta = 0
         if (entry.entryType === "ACQUIRED" || entry.entryType === "VALUATION_ADJUSTMENT" || entry.entryType === "CORRECTION") {
-          cashAndBank += amt
+          delta = amt
         } else if (entry.entryType === "EXPENSE") {
-          cashAndBank -= amt
+          delta = -amt
         } else if (entry.entryType === "CONVERSION") {
           // Negative amount decrements; positive amount increments
-          cashAndBank += amt
+          delta = amt
         }
+        cashAndBank += delta
+        if (entry.category === "CASH") cashBalanceRaw += delta
+        else if (entry.category === "BANK") bankBalanceRaw += delta
+        else digitalWalletBalanceRaw += delta
         break
       }
 
@@ -519,6 +530,9 @@ export function calculateAssetBalances(
   const netEligibleWealth = roundCurrency(Math.max(0, totalEligibleAssets - safeDeductibleLiabilities))
 
   return {
+    cashBalance: roundCurrency(Math.max(0, cashBalanceRaw)),
+    bankBalance: roundCurrency(Math.max(0, bankBalanceRaw)),
+    digitalWalletBalance: roundCurrency(Math.max(0, digitalWalletBalanceRaw)),
     cashAndBank: safeCash,
     goldValuation: finalGoldValuation,
     silverValuation: finalSilverValuation,

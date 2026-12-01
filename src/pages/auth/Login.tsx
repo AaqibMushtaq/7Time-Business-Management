@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Loader2, Lock, Mail, AlertCircle } from "lucide-react"
 
 export function Login() {
-  const { user } = useAuth()
+  const { user, loading: authLoading } = useAuth()
   const location = useLocation()
   
   const [email, setEmail] = useState("")
@@ -17,7 +17,7 @@ export function Login() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  if (user) {
+  if (user && !authLoading) {
     const from = (location.state as any)?.from?.pathname || "/"
     return <Navigate to={from} replace />
   }
@@ -29,7 +29,7 @@ export function Login() {
 
     try {
       const { error } = await supabase.auth.signInWithPassword({
-        email,
+        email: email.trim(),
         password,
       })
       if (error) throw error

@@ -483,5 +483,53 @@ describe("ZakatPage Component", () => {
       expect(screen.getByText("Verify & Enter from ibjarates.com")).toBeDefined()
     })
   })
+
+  it("displays category-wise Asset Summary and Overall Financial Summary totals accurately", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue({
+      ...mockEvaluation,
+      balances: {
+        ...mockEvaluation.balances,
+        bankBalance: 100000,
+        cashBalance: 40000,
+        digitalWalletBalance: 10000,
+        investments: 25000,
+        otherEligibleAssets: 5000,
+        totalEligibleAssets: 335000,
+        deductibleLiabilities: 30000,
+        netEligibleWealth: 305000,
+      },
+      estimatedZakatDue: 7625,
+    })
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId("zakat-financial-summary")).toBeDefined()
+    })
+
+    expect(screen.getByTestId("zakat-category-bank").textContent).toContain("₹1,00,000.00")
+    expect(screen.getByTestId("zakat-category-cash").textContent).toContain("₹40,000.00")
+    expect(screen.getByTestId("zakat-category-digital_wallet").textContent).toContain("₹10,000.00")
+    expect(screen.getByTestId("zakat-category-gold").textContent).toContain("₹75,000.00")
+    expect(screen.getByTestId("zakat-category-silver").textContent).toContain("₹10,000.00")
+    expect(screen.getByTestId("zakat-category-business").textContent).toContain("₹50,000.00")
+    expect(screen.getByTestId("zakat-category-investments").textContent).toContain("₹25,000.00")
+    expect(screen.getByTestId("zakat-category-receivables").textContent).toContain("₹20,000.00")
+    expect(screen.getByTestId("zakat-category-other").textContent).toContain("₹5,000.00")
+
+    expect(screen.getByTestId("zakat-assets-subtotal").textContent).toContain("₹3,35,000.00")
+    expect(screen.getByTestId("zakat-summary-total-assets").textContent).toContain("₹3,35,000.00")
+    expect(screen.getByTestId("zakat-summary-liabilities").textContent).toContain("-₹30,000.00")
+    expect(screen.getByTestId("zakat-summary-net-wealth").textContent).toContain("₹3,05,000.00")
+    expect(screen.getByTestId("zakat-summary-nisab").textContent).toContain("₹55,112.40")
+    expect(screen.getByTestId("zakat-summary-payable").textContent).toContain("₹7,625.00")
+  })
 })
 
