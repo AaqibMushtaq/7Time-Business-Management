@@ -1327,6 +1327,68 @@ describe("Hanafi Zakat Calculation Engine — Defect Remediation & Verification"
         }
       })
     })
+
+    describe("Category-wise Liquid Sub-Balances (Bank / Cash / Digital Wallet)", () => {
+      it("aggregates multiple bank, cash, and wallet entries without double counting on conversions", () => {
+        const [convOut, convIn] = createPairedConversionEntries({
+          idPrefix: "conv-bank",
+          date: "2026-10-05",
+          sourceCategory: "CASH",
+          destCategory: "BANK",
+          amountInr: 15000,
+          description: "Deposit cash to bank",
+        })
+
+        const entries: WealthEntry[] = [
+          {
+            id: "bank-1",
+            entryDate: "2026-10-01",
+            entryType: "ACQUIRED",
+            category: "BANK",
+            source: "Salary",
+            amountInr: 50000,
+            description: "HDFC Salary",
+          },
+          {
+            id: "bank-2",
+            entryDate: "2026-10-02",
+            entryType: "ACQUIRED",
+            category: "BANK",
+            source: "Bonus",
+            amountInr: 25000,
+            description: "SBI Savings",
+          },
+          {
+            id: "cash-1",
+            entryDate: "2026-10-03",
+            entryType: "ACQUIRED",
+            category: "CASH",
+            source: "Shop",
+            amountInr: 20000,
+            description: "Cash on hand",
+          },
+          {
+            id: "wallet-1",
+            entryDate: "2026-10-04",
+            entryType: "ACQUIRED",
+            category: "DIGITAL_WALLET",
+            source: "UPI",
+            amountInr: 5000,
+            description: "Paytm Wallet",
+          },
+          convOut,
+          convIn,
+        ]
+
+        const balances = calculateAssetBalances(entries, "2026-10-10")
+
+        expect(balances.bankBalance).toBe(90000) // 50k + 25k + 15k deposit
+        expect(balances.cashBalance).toBe(5000) // 20k - 15k deposit
+        expect(balances.digitalWalletBalance).toBe(5000)
+        expect(balances.cashAndBank).toBe(100000) // Exact total conserved
+        expect(balances.totalEligibleAssets).toBe(100000)
+      })
+    })
   })
 })
 

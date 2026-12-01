@@ -56,11 +56,14 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
     queryClient.invalidateQueries({ queryKey: ["products"] })
   }, [queryClient])
 
+  const userId = user?.id
+
   useEffect(() => {
-    if (!user || !supabase || typeof supabase.channel !== "function") {
+    if (!userId || !supabase || typeof supabase.channel !== "function") {
       return
     }
 
+    const pendingKeys = pendingKeysRef.current
     const channelName = "realtime-7time-core-sync"
     const channel = supabase.channel(channelName)
 
@@ -127,6 +130,7 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
+      pendingKeys.clear()
       try {
         supabase.removeChannel(channel)
       } catch {
@@ -134,7 +138,7 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       }
       setIsConnected(false)
     }
-  }, [user, scheduleInvalidation])
+  }, [userId, scheduleInvalidation])
 
   const value = {
     isConnected,

@@ -5,7 +5,9 @@ import { AppLayout } from "./AppLayout"
 
 vi.mock("../auth/useAuth", () => ({
   useAuth: () => ({
-    user: { email: "admin@7time.com" },
+    user: { id: "admin-1", email: "admin@7time.com" },
+    profile: { id: "admin-1", email: "admin@7time.com", system_role: "SUPER_ADMIN", is_active: true },
+    isAdmin: true,
     signOut: vi.fn(),
   }),
 }))

@@ -110,5 +110,27 @@ describe("useModuleAccess Hook", () => {
     expect(result.current.hasAnyModule).toBe(true)
     expect(result.current.hasModule("wholesale_sales")).toBe(true)
   })
+
+  it("never grants admin privileges from email substring alone when system_role is USER", () => {
+    vi.spyOn(AuthHook, "useAuth").mockReturnValue({
+      user: { id: "user-email-admin", email: "admin-assistant@7time.com" } as any,
+      profile: { id: "user-email-admin", system_role: "USER", is_active: true } as any,
+      isAdmin: false,
+      loading: false,
+      entitlements: { personal_ledger: true } as any,
+      workspaces: [],
+      currentWorkspace: null,
+      session: null,
+      signOut: vi.fn(),
+      refreshProfile: vi.fn(),
+      setCurrentWorkspace: vi.fn(),
+    })
+
+    const { result } = renderHook(() => useModuleAccess())
+
+    expect(result.current.isAdmin).toBe(false)
+    expect(result.current.hasModule("purchases")).toBe(false)
+    expect(result.current.hasModule("personal_ledger")).toBe(true)
+  })
 })
 
