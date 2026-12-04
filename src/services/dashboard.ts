@@ -337,7 +337,9 @@ export const getDashboardStats = async (
     allGeneralDelRes,
     allNaeemPayRes
   ] = await Promise.all([
-    supabase.from("app_settings").select("low_stock_threshold").single(),
+    workspaceId
+      ? supabase.from("app_settings").select("low_stock_threshold").eq("workspace_id", workspaceId).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
     applyWs(supabase.from("products").select("id, name, buying_cost, wholesale_price, stock_quantity")),
     applyWs(applyDateFilter(supabase.from("purchases").select("id, total_amount, amount_paid, purchase_date, dealer_id, dealer:dealers(id, name)"), "purchase_date")),
     applyWs(supabase.from("purchases").select("total_amount, amount_paid, dealer_id, purchase_date").limit(999999)),
@@ -357,6 +359,10 @@ export const getDashboardStats = async (
     applyWs(supabase.from("general_daily_records").select("id, record_date, fuel_expenses, entries:general_delivery_entries(amount, received_amount)").limit(999999)),
     applyWs(supabase.from("naeem_payments").select("amount, payment_date").limit(999999))
   ])
+
+  if (settingsRes?.error) {
+    throw new Error(`Failed to load workspace settings: ${settingsRes.error.message || settingsRes.error}`)
+  }
 
   // Explicit check for database query errors to prevent silent data corruption or zero balances
   const criticalQueries = [

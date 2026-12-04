@@ -17,10 +17,20 @@ import { useAuth } from "@/components/auth/useAuth"
 
 async function getProductsAndSettings(workspaceId?: string) {
   const data = await getProducts(workspaceId)
-  const { data: settings } = await supabase
+  if (!workspaceId) {
+    return { products: data, lowStockThreshold: 2 }
+  }
+
+  const { data: settings, error } = await supabase
     .from("app_settings")
     .select("low_stock_threshold")
-    .single()
+    .eq("workspace_id", workspaceId)
+    .maybeSingle()
+
+  if (error) {
+    throw new Error(`Failed to load workspace settings: ${error.message || error}`)
+  }
+
   return { products: data, lowStockThreshold: settings?.low_stock_threshold || 2 }
 }
 

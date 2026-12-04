@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { Link } from "react-router-dom"
 import { supabase } from "@/lib/supabase"
 import { useAuth } from "@/components/auth/useAuth"
@@ -7,59 +7,106 @@ import { Button } from "@/components/ui/button"
 import { Save, Loader2, Users, ArrowRight } from "lucide-react"
 import { RouteManagement } from "./RouteManagement"
 
+const DEFAULT_SETTINGS = {
+  id: "",
+  workspace_id: "",
+  business_name: "7TIME",
+  currency: "INR",
+  timezone: "Asia/Kolkata",
+  date_format: "DD-MMM-YYYY",
+  low_stock_threshold: 2
+}
+
 export default function SettingsPage() {
-  const { isAdmin } = useAuth()
+  const { isAdmin, currentWorkspace } = useAuth()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [settings, setSettings] = useState<any>({
-    id: "",
-    business_name: "7TIME",
-    currency: "INR",
-    timezone: "Asia/Kolkata",
-    date_format: "DD-MMM-YYYY",
-    low_stock_threshold: 2
-  })
+  const [settings, setSettings] = useState<any>(DEFAULT_SETTINGS)
+  const activeWorkspaceIdRef = useRef<string | undefined>(currentWorkspace?.id)
 
   useEffect(() => {
     let isMounted = true
-    supabase.from("app_settings").select("*").limit(1).maybeSingle().then(({ data, error }) => {
-      if (isMounted) {
-        if (!error && data) {
-          setSettings(data)
+    const targetWorkspaceId = currentWorkspace?.id
+    activeWorkspaceIdRef.current = targetWorkspaceId
+
+    if (!targetWorkspaceId) {
+      ;(async () => {
+        if (isMounted) {
+          setSettings(DEFAULT_SETTINGS)
+          setLoading(false)
+        }
+      })()
+      return () => {
+        isMounted = false
+      }
+    }
+
+    ;(async () => {
+      setLoading(true)
+      setSettings(DEFAULT_SETTINGS)
+      const { data, error } = await supabase
+        .from("app_settings")
+        .select("*")
+        .eq("workspace_id", targetWorkspaceId)
+        .maybeSingle()
+
+      if (isMounted && activeWorkspaceIdRef.current === targetWorkspaceId) {
+        if (!error) {
+          setSettings(data ?? { ...DEFAULT_SETTINGS, workspace_id: targetWorkspaceId })
         }
         setLoading(false)
       }
-    })
+    })()
+
     return () => {
       isMounted = false
     }
-  }, [])
+  }, [currentWorkspace?.id])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
+    const targetWorkspaceId = currentWorkspace?.id
+    if (!targetWorkspaceId) {
+      alert("No active workspace selected.")
+      return
+    }
+    if (loading) return
+
     setSaving(true)
-    
-    // update app_settings table
-    const { error } = await supabase
+
+    const shouldReuseRowId = Boolean(settings.id && settings.workspace_id === targetWorkspaceId)
+    // update app_settings table scoped to active workspace
+    const { data, error } = await supabase
       .from("app_settings")
-      .update({
+      .upsert({
+        ...(shouldReuseRowId ? { id: settings.id } : {}),
+        workspace_id: targetWorkspaceId,
         business_name: settings.business_name,
         currency: settings.currency,
         timezone: settings.timezone,
         date_format: settings.date_format,
         low_stock_threshold: settings.low_stock_threshold
-      })
-      .eq("id", settings.id)
+      }, { onConflict: "workspace_id" })
+      .select()
+      .maybeSingle()
+
+    if (activeWorkspaceIdRef.current !== targetWorkspaceId) {
+      setSaving(false)
+      return
+    }
 
     if (error) {
       alert("Save failed — no changes were made.")
     } else {
+      if (data) {
+        setSettings(data)
+      }
       alert("Saved successfully.")
     }
     setSaving(false)
   }
 
-  if (loading) {
+  if (loading && currentWorkspace?.id) {
     return (
       <div className="flex justify-center items-center h-[50vh]">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />

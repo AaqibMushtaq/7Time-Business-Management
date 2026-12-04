@@ -5,6 +5,11 @@ import InventoryPage from "./index"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { getProducts, type Product } from "@/services/products"
 import { supabase } from "@/lib/supabase"
+import { useAuth } from "@/components/auth/useAuth"
+
+vi.mock("@/components/auth/useAuth", () => ({
+  useAuth: vi.fn(),
+}))
 
 vi.mock("@/services/products", () => ({
   getProducts: vi.fn(),
@@ -62,14 +67,19 @@ describe("InventoryPage Component", () => {
         queries: { retry: false },
       },
     })
+    ;(useAuth as any).mockReturnValue({
+      currentWorkspace: { id: "ws-inv-test", name: "Test WS" },
+    })
     ;(getProducts as any).mockResolvedValue(mockProducts)
     ;(supabase.from as any).mockImplementation((table: string) => {
       if (table === "app_settings") {
         return {
           select: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({
-              data: { low_stock_threshold: 2 },
-              error: null,
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: { low_stock_threshold: 2 },
+                error: null,
+              }),
             }),
           }),
         }
@@ -123,5 +133,59 @@ describe("InventoryPage Component", () => {
 
     // Out of Stock badge for Pistachios Roasted (stock = 0)
     expect(screen.getAllByText("Out of Stock").length).toBeGreaterThan(0)
+  })
+
+  it("DEF-001: queries app_settings with workspace_id scoping and maybeSingle", async () => {
+    let queriedCol: string | null = null
+    let queriedVal: string | null = null
+    const mockMaybeSingle = vi.fn().mockResolvedValue({
+      data: { low_stock_threshold: 10 },
+      error: null,
+    })
+
+    ;(useAuth as any).mockReturnValue({
+      currentWorkspace: { id: "ws-tenant-scoped", name: "Scoped Tenant" },
+    })
+
+    ;(supabase.from as any).mockImplementation((table: string) => {
+      if (table === "app_settings") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockImplementation((col: string, val: string) => {
+              queriedCol = col
+              queriedVal = val
+              return {
+                maybeSingle: mockMaybeSingle,
+              }
+            }),
+          }),
+        }
+      }
+      return {}
+    })
+
+    renderComponent()
+
+    await waitFor(() => {
+      expect(screen.getAllByText("California Almonds").length).toBeGreaterThan(0)
+    })
+    expect(queriedCol).toBe("workspace_id")
+    expect(queriedVal).toBe("ws-tenant-scoped")
+    expect(mockMaybeSingle).toHaveBeenCalled()
+  })
+
+  it("DEF-001: does not query app_settings when workspaceId is missing (fail-closed)", async () => {
+    const fromSpy = vi.fn()
+    ;(supabase.from as any) = fromSpy
+    ;(useAuth as any).mockReturnValue({
+      currentWorkspace: null,
+    })
+
+    renderComponent()
+
+    await waitFor(() => {
+      expect(screen.getAllByText("California Almonds").length).toBeGreaterThan(0)
+    })
+    expect(fromSpy).not.toHaveBeenCalledWith("app_settings")
   })
 })

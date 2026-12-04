@@ -1297,4 +1297,213 @@ describe('Dashboard Stats Calculations', () => {
       expect(stats.wholesale.receivables).toBe(2690)
     })
   })
+
+  describe('DEF-001: Multi-Workspace Settings Scoping & Fail-Closed Isolation', () => {
+    const mockProducts = [
+      { id: 'p1', name: 'Almonds', stock_quantity: 8, buying_cost: 500, wholesale_price: 600 }
+    ]
+
+    it('1. Valid workspace ID produces a scoped query with .eq("workspace_id", id) and maybeSingle()', async () => {
+      let scopedWorkspaceCol: string | null = null
+      let scopedWorkspaceVal: string | null = null
+      const maybeSingleMock = vi.fn().mockResolvedValue({ data: { low_stock_threshold: 4 }, error: null })
+
+      const fromMock = vi.fn().mockImplementation((table) => {
+        const qb: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockImplementation((col: string, val: string) => {
+            if (table === 'app_settings') {
+              scopedWorkspaceCol = col
+              scopedWorkspaceVal = val
+            }
+            return qb
+          }),
+          maybeSingle: maybeSingleMock,
+          single: maybeSingleMock,
+          limit: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          then: function(resolve: any) {
+            if (table === 'products') resolve({ data: mockProducts })
+            else if (table === 'app_settings') resolve({ data: { low_stock_threshold: 4 } })
+            else resolve({ data: [] })
+          }
+        }
+        return qb
+      })
+
+      ;(supabase.from as any) = fromMock
+
+      const stats = await getDashboardStats("ALL", undefined, undefined, "ws-alpha")
+      expect(fromMock).toHaveBeenCalledWith("app_settings")
+      expect(scopedWorkspaceCol).toBe("workspace_id")
+      expect(scopedWorkspaceVal).toBe("ws-alpha")
+      expect(maybeSingleMock).toHaveBeenCalled()
+      expect(stats.inventory.lowStock).toBe(0) // stock 8 > threshold 4
+    })
+
+    it('2. Missing workspace ID prevents query execution completely (fail-closed)', async () => {
+      const fromMock = vi.fn().mockImplementation((table) => {
+        const qb: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          single: vi.fn().mockResolvedValue({ data: null, error: null }),
+          limit: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          then: function(resolve: any) {
+            if (table === 'products') resolve({ data: mockProducts })
+            else resolve({ data: [] })
+          }
+        }
+        return qb
+      })
+
+      ;(supabase.from as any) = fromMock
+
+      const stats = await getDashboardStats("ALL", undefined, undefined, undefined)
+      // Fail-closed verification: app_settings is never queried when workspaceId is missing
+      expect(fromMock).not.toHaveBeenCalledWith("app_settings")
+      // Clean fallback to default threshold 2 (stock 8 > threshold 2)
+      expect(stats.inventory.lowStock).toBe(0)
+    })
+
+    it('3. Workspace A cannot retrieve Workspace B settings (isolation guarantee)', async () => {
+      const workspaceDb: Record<string, number> = {
+        'ws-tenant-A': 5,
+        'ws-tenant-B': 10
+      }
+
+      const fromMock = vi.fn().mockImplementation((table) => {
+        let currentTargetWs: string | null = null
+        const qb: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockImplementation((col: string, val: string) => {
+            if (table === 'app_settings' && col === 'workspace_id') {
+              currentTargetWs = val
+            }
+            return qb
+          }),
+          maybeSingle: vi.fn().mockImplementation(() => {
+            const threshold = currentTargetWs ? workspaceDb[currentTargetWs] : null
+            return Promise.resolve({
+              data: threshold ? { low_stock_threshold: threshold } : null,
+              error: null
+            })
+          }),
+          limit: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          then: function(resolve: any) {
+            if (table === 'products') resolve({ data: mockProducts })
+            else resolve({ data: [] })
+          }
+        }
+        return qb
+      })
+
+      ;(supabase.from as any) = fromMock
+
+      // Querying as Workspace A: threshold = 5, item with stock 8 is NOT low stock
+      const statsA = await getDashboardStats("ALL", undefined, undefined, "ws-tenant-A")
+      expect(statsA.inventory.lowStock).toBe(0)
+
+      // Querying as Workspace B: threshold = 10, item with stock 8 IS low stock
+      const statsB = await getDashboardStats("ALL", undefined, undefined, "ws-tenant-B")
+      expect(statsB.inventory.lowStock).toBe(1)
+    })
+
+    it('4. Multiple-workspace users retrieve the selected workspace settings on switch', async () => {
+      let activeQueryWs: string | null = null
+      const fromMock = vi.fn().mockImplementation((table) => {
+        const qb: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockImplementation((col: string, val: string) => {
+            if (table === 'app_settings' && col === 'workspace_id') {
+              activeQueryWs = val
+            }
+            return qb
+          }),
+          maybeSingle: vi.fn().mockImplementation(() => {
+            return Promise.resolve({
+              data: activeQueryWs === 'ws-secondary' ? { low_stock_threshold: 12 } : { low_stock_threshold: 3 },
+              error: null
+            })
+          }),
+          limit: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          then: function(resolve: any) {
+            if (table === 'products') resolve({ data: mockProducts })
+            else resolve({ data: [] })
+          }
+        }
+        return qb
+      })
+
+      ;(supabase.from as any) = fromMock
+
+      // Initial active workspace: ws-primary
+      const statsPrimary = await getDashboardStats("ALL", undefined, undefined, "ws-primary")
+      expect(activeQueryWs).toBe("ws-primary")
+      expect(statsPrimary.inventory.lowStock).toBe(0) // stock 8 > 3
+
+      // User switches to ws-secondary in multi-tenant selector
+      const statsSecondary = await getDashboardStats("ALL", undefined, undefined, "ws-secondary")
+      expect(activeQueryWs).toBe("ws-secondary")
+      expect(statsSecondary.inventory.lowStock).toBe(1) // stock 8 <= 12
+    })
+
+    it('5. Missing settings follow the intended behavior (clean fallback to default threshold 2)', async () => {
+      const fromMock = vi.fn().mockImplementation((table) => {
+        const qb: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          limit: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          then: function(resolve: any) {
+            if (table === 'products') resolve({ data: [{ id: 'p1', name: 'Almonds', stock_quantity: 2, buying_cost: 500, wholesale_price: 600 }] })
+            else resolve({ data: [] })
+          }
+        }
+        return qb
+      })
+
+      ;(supabase.from as any) = fromMock
+
+      // Brand new workspace with zero app_settings row
+      const stats = await getDashboardStats("ALL", undefined, undefined, "ws-brand-new")
+      // Should default to 2 without throwing: stock = 2 <= default 2 -> lowStock = 1
+      expect(stats.inventory.lowStock).toBe(1)
+    })
+
+    it('6. Database errors propagate correctly without silent fallback or swallowing', async () => {
+      const fromMock = vi.fn().mockImplementation((_table) => {
+        const qb: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: null,
+            error: { code: '42501', message: 'Permission denied for relation app_settings' }
+          }),
+          limit: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          then: function(resolve: any) {
+            resolve({ data: [] })
+          }
+        }
+        return qb
+      })
+
+      ;(supabase.from as any) = fromMock
+
+      await expect(getDashboardStats("ALL", undefined, undefined, "ws-restricted")).rejects.toThrow(
+        "Failed to load workspace settings: Permission denied for relation app_settings"
+      )
+    })
+  })
 })
