@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import type { ManagedUserAccount } from "@/types/auth"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,19 +20,23 @@ export function AccountEditDialog({
   onSave,
   isSaving,
 }: AccountEditDialogProps) {
-  const [fullName, setFullName] = useState("")
-  const [email, setEmail] = useState("")
-  const [phone, setPhone] = useState("")
+  const [fullName, setFullName] = useState(user?.full_name || "")
+  const [email, setEmail] = useState(user?.email || "")
+  const [phone, setPhone] = useState(user?.phone || "")
   const [error, setError] = useState<string | null>(null)
+  const [prevOpen, setPrevOpen] = useState(isOpen)
+  const [prevUser, setPrevUser] = useState(user)
 
-  useEffect(() => {
+  if (isOpen !== prevOpen || user !== prevUser) {
+    setPrevOpen(isOpen)
+    setPrevUser(user)
     if (user && isOpen) {
       setFullName(user.full_name || "")
       setEmail(user.email || "")
       setPhone(user.phone || "")
       setError(null)
     }
-  }, [user, isOpen])
+  }
 
   if (!isOpen || !user) return null
 

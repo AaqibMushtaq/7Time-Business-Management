@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import React, { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -25,8 +25,10 @@ export function ChangePasswordDialog({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [prevOpen, setPrevOpen] = useState(isOpen)
 
-  useEffect(() => {
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen)
     if (isOpen) {
       setCurrentPassword("")
       setNewPassword("")
@@ -37,7 +39,7 @@ export function ChangePasswordDialog({
       setError(null)
       setSuccess(null)
     }
-  }, [isOpen])
+  }
 
   if (!isOpen) return null
 

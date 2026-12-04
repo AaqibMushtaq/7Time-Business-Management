@@ -1,4 +1,4 @@
-import { useState, useMemo, Fragment } from "react"
+import { useState, Fragment } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { supabase } from "@/lib/supabase"
 import type { ResellerCustomer } from "@/services/resellers"
@@ -233,14 +233,12 @@ export default function ResellerDetailPanel({
   })
 
   // Authoritative financial calculations
-  const ledgerSummary = useMemo(() => {
-    return calculateCustomerLedgerSummary(
-      customerCredits,
-      sales,
-      payments,
-      Number(reseller?.opening_balance || 0)
-    )
-  }, [customerCredits, sales, payments, reseller?.opening_balance])
+  const ledgerSummary = calculateCustomerLedgerSummary(
+    customerCredits,
+    sales,
+    payments,
+    Number(reseller?.opening_balance || 0)
+  )
 
   // Mutations
   const updateCreditMutation = useMutation({

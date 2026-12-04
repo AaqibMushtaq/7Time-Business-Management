@@ -348,12 +348,12 @@ export default function GeneralDeliveriesPage() {
         </div>
 
         {/* 2.3 PERIOD SELECTOR & CONTROLS */}
-        <div className="flex flex-wrap items-center gap-2 bg-[#F8F7F2] p-1.5 rounded-xl border border-[#D9E0E8]">
+        <div className="flex flex-wrap items-center gap-2 bg-[#F8F7F2] p-2 sm:p-2.5 rounded-xl border border-[#D9E0E8]">
           <Button
             variant="ghost"
             size="sm"
             onClick={() => setSelectedMonth(getPreviousMonth(selectedMonth))}
-            className="h-8 px-2.5 text-[#52627A] hover:text-[#172B4D] cursor-pointer"
+            className="min-w-[44px] min-h-[44px] px-3 text-[#52627A] hover:text-[#172B4D] cursor-pointer"
             title="Previous Month"
             aria-label="Previous Month"
           >
@@ -378,7 +378,7 @@ export default function GeneralDeliveriesPage() {
             variant="ghost"
             size="sm"
             onClick={() => setSelectedMonth(getNextMonth(selectedMonth))}
-            className="h-8 px-2.5 text-[#52627A] hover:text-[#172B4D] cursor-pointer"
+            className="min-w-[44px] min-h-[44px] px-3 text-[#52627A] hover:text-[#172B4D] cursor-pointer"
             title="Next Month"
             aria-label="Next Month"
           >

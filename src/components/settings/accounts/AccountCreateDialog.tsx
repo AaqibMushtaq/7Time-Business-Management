@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from "react"
+import React, { useState } from "react"
 import type { ModuleKey } from "@/types/auth"
-import { MODULE_CATALOG } from "./AccountModuleGrid"
+import { MODULE_CATALOG } from "@/constants/moduleCatalog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -42,8 +42,10 @@ export function AccountCreateDialog({
   const [phone, setPhone] = useState("")
   const [selectedModules, setSelectedModules] = useState<ModuleKey[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [prevOpen, setPrevOpen] = useState(isOpen)
 
-  useEffect(() => {
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen)
     if (isOpen) {
       setFullName("")
       setEmail("")
@@ -53,7 +55,7 @@ export function AccountCreateDialog({
       setSelectedModules([])
       setError(null)
     }
-  }, [isOpen])
+  }
 
   if (!isOpen) return null
 

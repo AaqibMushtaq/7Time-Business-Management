@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import React, { useState } from "react"
 import type { ManagedUserAccount } from "@/types/auth"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -24,15 +24,17 @@ export function AccountPasswordDialog({
   const [confirmPassword, setConfirmPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [prevOpen, setPrevOpen] = useState(isOpen)
 
-  useEffect(() => {
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen)
     if (isOpen) {
       setNewPassword("")
       setConfirmPassword("")
       setShowPassword(false)
       setError(null)
     }
-  }, [isOpen])
+  }
 
   if (!isOpen || !user) return null
 

@@ -110,12 +110,13 @@ export default function CreateCustomerCreditModal({
 
   // Entry classification tabs
   const [entryType, setEntryType] = useState<CustomerCreditType>(initialType || "PRODUCT_CREDIT")
-
-  useEffect(() => {
+  const [prevInitialType, setPrevInitialType] = useState(initialType)
+  if (initialType !== prevInitialType) {
+    setPrevInitialType(initialType)
     if (initialType) {
       setEntryType(initialType)
     }
-  }, [initialType])
+  }
 
   // Common Header Fields
   const [customerId, setCustomerId] = useState<string>(selectedCustomerId || (customers.length > 0 ? customers[0].id : ""))
@@ -145,6 +146,26 @@ export default function CreateCustomerCreditModal({
   // Form Validation and Error Handling
   const [formError, setFormError] = useState<string | null>(null)
 
+  // Reset form fields on open
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen)
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen)
+    if (isOpen) {
+      setEntryType(initialType || "PRODUCT_CREDIT")
+      setCustomerId(selectedCustomerId || (customers.length > 0 ? customers[0].id : ""))
+      setItems([createDefaultItem()])
+      setTotalAmount("")
+      setDescription("")
+      setHasUpfrontPayment(false)
+      setUpfrontAmount("")
+      setUpfrontPaymentMethod("CASH")
+      setUpfrontReference("")
+      setNotes("")
+      setFundingSource("PERSONAL_FUNDS")
+      setFormError(null)
+    }
+  }
+
   // Prevent background scrolling when modal is open
   useEffect(() => {
     if (!isOpen) return
@@ -156,13 +177,15 @@ export default function CreateCustomerCreditModal({
   }, [isOpen])
 
   // Reset or update customer on open
-  useEffect(() => {
+  const [prevSelectedCustomerId, setPrevSelectedCustomerId] = useState(selectedCustomerId)
+  if (selectedCustomerId !== prevSelectedCustomerId) {
+    setPrevSelectedCustomerId(selectedCustomerId)
     if (selectedCustomerId) {
       setCustomerId(selectedCustomerId)
     } else if (customers.length > 0 && !customerId) {
       setCustomerId(customers[0].id)
     }
-  }, [selectedCustomerId, customers, customerId])
+  }
 
   const handleClose = useCallback(() => {
     setFormError(null)

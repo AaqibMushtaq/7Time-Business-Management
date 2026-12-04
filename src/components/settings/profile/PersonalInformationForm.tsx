@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import React, { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -45,12 +45,14 @@ export function PersonalInformationForm({
   const [copiedId, setCopiedId] = useState(false)
 
   // Sync state when profile loads or updates
-  useEffect(() => {
+  const [prevProfile, setPrevProfile] = useState(profile)
+  if (profile !== prevProfile) {
+    setPrevProfile(profile)
     if (profile) {
       setFullName(profile.full_name || "")
       setPhone(profile.phone || "")
     }
-  }, [profile])
+  }
 
   const hasChanges =
     fullName.trim() !== (profile?.full_name || "").trim() ||
