@@ -19,6 +19,8 @@ interface EditResellerPaymentModalProps {
   onSuccess?: () => void
 }
 
+const OPENING_BALANCE_KEY = "__opening_balance__"
+
 export default function EditResellerPaymentModal({
   isOpen,
   onClose,
@@ -38,12 +40,18 @@ export default function EditResellerPaymentModal({
     const initialAllocs: Record<string, string> = {}
     if (payment?.allocations && payment.allocations.length > 0) {
       payment.allocations.forEach(a => {
-        initialAllocs[a.credit_id] = Number(a.amount).toFixed(2)
+        const key = a.credit_id || OPENING_BALANCE_KEY
+        initialAllocs[key] = Number(a.amount).toFixed(2)
       })
     }
     return initialAllocs
   })
   const [formError, setFormError] = useState<string | null>(null)
+
+  const existingOpeningAlloc = useMemo(() => {
+    if (!payment?.allocations) return null
+    return payment.allocations.find(a => !a.credit_id) || null
+  }, [payment])
 
   const parsedAmount = parseFloat(amount) || 0
 
@@ -60,7 +68,9 @@ export default function EditResellerPaymentModal({
   // Relevant credits (credits with balance > 0 OR allocated in this payment)
   const relevantCredits = useMemo(() => {
     if (!payment) return []
-    const existingAllocCreditIds = new Set((payment.allocations || []).map(a => a.credit_id))
+    const existingAllocCreditIds = new Set(
+      (payment.allocations || []).map(a => a.credit_id).filter((id): id is string => Boolean(id))
+    )
     return credits.filter(c => Number(c.balance) > 0 || existingAllocCreditIds.has(c.id))
   }, [credits, payment])
 
@@ -96,13 +106,35 @@ export default function EditResellerPaymentModal({
         throw new Error(`Total allocated (${formatMoney(totalAllocated)}) cannot exceed settlement amount (${formatMoney(parsedAmount)}).`)
       }
 
+      for (const credit of relevantCredits) {
+        const val = parseFloat(allocations[credit.id] || "")
+        if (!val || val <= 0) continue
+        const existingFromThis = payment.allocations?.find(a => a.credit_id === credit.id)?.amount || 0
+        const maxPossible = Number(credit.balance || 0) + Number(existingFromThis)
+        if (val > maxPossible + 0.01) {
+          const label = credit.product_name || credit.description || credit.entry_type
+          throw new Error(`Allocation for "${label}" (${formatMoney(val)}) exceeds remaining due (${formatMoney(maxPossible)}).`)
+        }
+      }
+
+      if (existingOpeningAlloc) {
+        const obVal = parseFloat(allocations[OPENING_BALANCE_KEY] || "")
+        const obMax = Number(existingOpeningAlloc.amount || 0)
+        if (obVal > obMax + 0.01) {
+          throw new Error(`Opening balance allocation (${formatMoney(obVal)}) exceeds allowed limit (${formatMoney(obMax)}).`)
+        }
+      }
+
       const allocArray = Object.entries(allocations)
-        .map(([creditId, amtStr]) => ({
-          creditId,
-          amount: parseFloat(amtStr),
-          notes: "Settlement allocation"
-        }))
-        .filter(a => a.amount > 0)
+        .map(([creditId, amtStr]) => {
+          const isOpening = creditId === OPENING_BALANCE_KEY || creditId === "null" || !creditId
+          return {
+            creditId: isOpening ? null : creditId,
+            amount: parseFloat(amtStr),
+            notes: isOpening ? "Opening balance allocation" : "Settlement allocation"
+          }
+        })
+        .filter(a => Number.isFinite(a.amount) && a.amount > 0)
 
       return updateResellerPayment(
         payment.id,
@@ -144,6 +176,27 @@ export default function EditResellerPaymentModal({
     if (isOverAllocated) {
       setFormError(`Total allocated (${formatMoney(totalAllocated)}) cannot exceed settlement amount (${formatMoney(parsedAmount)}).`)
       return
+    }
+
+    for (const credit of relevantCredits) {
+      const val = parseFloat(allocations[credit.id] || "")
+      if (!val || val <= 0) continue
+      const existingFromThis = payment.allocations?.find(a => a.credit_id === credit.id)?.amount || 0
+      const maxPossible = Number(credit.balance || 0) + Number(existingFromThis)
+      if (val > maxPossible + 0.01) {
+        const label = credit.product_name || credit.description || credit.entry_type
+        setFormError(`Allocation for "${label}" (${formatMoney(val)}) exceeds remaining due (${formatMoney(maxPossible)}).`)
+        return
+      }
+    }
+
+    if (existingOpeningAlloc) {
+      const obVal = parseFloat(allocations[OPENING_BALANCE_KEY] || "")
+      const obMax = Number(existingOpeningAlloc.amount || 0)
+      if (obVal > obMax + 0.01) {
+        setFormError(`Opening balance allocation (${formatMoney(obVal)}) exceeds allowed limit (${formatMoney(obMax)}).`)
+        return
+      }
     }
 
     mutation.mutate()
@@ -278,7 +331,7 @@ export default function EditResellerPaymentModal({
           </div>
 
           {/* Allocations Management */}
-          {relevantCredits.length > 0 && (
+          {(relevantCredits.length > 0 || Boolean(existingOpeningAlloc)) && (
             <div className="p-4 bg-[#F8F7F2] border border-[#D9E0E8] rounded-xl space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -311,6 +364,49 @@ export default function EditResellerPaymentModal({
                     </TableRow>
                   </TableHeader>
                   <TableBody className="divide-y divide-[#D9E0E8]">
+                    {existingOpeningAlloc && (() => {
+                      const maxPossible = Number(existingOpeningAlloc.amount || 0)
+                      const val = allocations[OPENING_BALANCE_KEY] || ""
+                      return (
+                        <TableRow key={OPENING_BALANCE_KEY} className="hover:bg-[#F1F4F8] border-b border-[#D9E0E8] transition-colors bg-[#FAF8F5]">
+                          <TableCell className="py-2 px-3 text-[#52627A] font-mono whitespace-nowrap">
+                            —
+                          </TableCell>
+                          <TableCell className="py-2 px-3 font-semibold text-[#172B4D]">
+                            Opening Balance Allocation
+                          </TableCell>
+                          <TableCell className="py-2 px-3 text-right font-medium text-[#52627A]">
+                            —
+                          </TableCell>
+                          <TableCell className="py-2 px-3 text-right font-bold text-[#B42318]">
+                            <CurrencyDisplay amount={maxPossible} variant="negative" />
+                          </TableCell>
+                          <TableCell className="py-2 px-3 text-right">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              max={maxPossible}
+                              placeholder="0.00"
+                              value={val}
+                              onChange={(e) => {
+                                const newV = e.target.value
+                                setAllocations(prev => {
+                                  const next = { ...prev }
+                                  if (newV === "" || parseFloat(newV) <= 0) {
+                                    delete next[OPENING_BALANCE_KEY]
+                                  } else {
+                                    next[OPENING_BALANCE_KEY] = newV
+                                  }
+                                  return next
+                                })
+                              }}
+                              className="h-7 w-24 text-right text-xs font-bold font-mono border-[#D9E0E8] bg-[#FFFFFF] text-[#172B4D] focus-visible:ring-[#2563EB]"
+                            />
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })()}
                     {relevantCredits.map(credit => {
                       const existingFromThis = payment.allocations?.find(a => a.credit_id === credit.id)?.amount || 0
                       const maxPossible = Number(credit.balance || 0) + Number(existingFromThis)

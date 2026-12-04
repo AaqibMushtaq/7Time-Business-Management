@@ -18,7 +18,7 @@ export interface CustomerCreditItem {
 export interface CustomerPaymentAllocation {
   id: string
   payment_id: string
-  credit_id: string
+  credit_id: string | null
   amount: number
   notes: string | null
   created_at?: string
@@ -444,50 +444,31 @@ export async function createCustomerCredit(input: CreateCustomerCreditInput): Pr
 
   if (insertError) throw new Error(insertError.message)
 
-  // Handle optional initial upfront payment
+  // Handle optional initial upfront payment atomically via database RPC
   if (initial_payment_amount > 0) {
     const paymentAmount = Math.min(Number(initial_payment_amount), Number(resolvedTotal))
-    
-    // 1. Record payment in reseller_payments
-    const initPayPayload: any = {
-      customer_id,
-      payment_date: entry_date,
-      amount: paymentAmount,
-      payment_method: initial_payment_method || "CASH",
-      reference: initial_payment_reference?.trim() || `Initial payment for ${entry_type}`,
-      notes: `Upfront payment on creation of ${entry_type}`
-    }
-    if (input.workspace_id) {
-      initPayPayload.workspace_id = input.workspace_id
-    }
 
-    const { data: paymentRecord, error: payError } = await supabase
-      .from("reseller_payments")
-      .insert([initPayPayload])
-      .select()
-      .single()
-
-    if (payError) {
-      console.error("Initial payment creation error:", payError)
-    } else if (paymentRecord) {
-      // 2. Explicitly allocate to this credit entry
-      const initAllocPayload: any = {
-        payment_id: paymentRecord.id,
-        credit_id: createdCredit.id,
-        amount: paymentAmount,
-        notes: "Initial upfront payment allocation"
+    const { error: initPayRpcError } = await (supabase as any).rpc(
+      "record_customer_payment_with_allocations",
+      {
+        p_customer_id: customer_id,
+        p_amount: paymentAmount,
+        p_payment_date: entry_date,
+        p_payment_method: initial_payment_method || "CASH",
+        p_reference: initial_payment_reference?.trim() || `Initial payment for ${entry_type}`,
+        p_notes: `Upfront payment on creation of ${entry_type}`,
+        p_allocations: [
+          {
+            credit_id: createdCredit.id,
+            amount: paymentAmount,
+            notes: "Initial upfront payment allocation"
+          }
+        ]
       }
-      if (input.workspace_id) {
-        initAllocPayload.workspace_id = input.workspace_id
-      }
+    )
 
-      const { error: allocError } = await supabase
-        .from("customer_payment_allocations")
-        .insert([initAllocPayload])
-
-      if (allocError) {
-        console.error("Payment allocation error:", allocError)
-      }
+    if (initPayRpcError) {
+      throw new Error(initPayRpcError.message || "Failed to record upfront payment for credit entry.")
     }
   }
 
@@ -595,7 +576,7 @@ export async function recordMultiEntryPayment(params: {
   paymentMethod?: string
   reference?: string
   notes?: string
-  allocations?: { creditId: string; amount: number; notes?: string }[]
+  allocations?: { creditId?: string | null; amount: number; notes?: string }[]
   workspace_id?: string | null
 }): Promise<{ paymentId: string; totalAmount: number; allocatedAmount: number; advanceAmount: number }> {
   const {
@@ -610,148 +591,132 @@ export async function recordMultiEntryPayment(params: {
 
   if (!customerId) throw new Error("Customer ID is required.")
   const parsedAmount = Number(totalAmount)
-  if (isNaN(parsedAmount) || parsedAmount <= 0) {
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
     throw new Error("Payment amount must be greater than zero.")
   }
 
+  const normalizedAllocations = consolidateAllocations(allocations)
+
   // Validate allocations sum does not exceed total payment
-  const totalAllocated = allocations.reduce((sum, a) => sum + Number(a.amount || 0), 0)
+  const totalAllocated = normalizedAllocations.reduce((sum, a) => sum + a.amount, 0)
   if (totalAllocated > parsedAmount + 0.001) {
     throw new Error(`Total allocated amount (${totalAllocated}) cannot exceed payment amount (${parsedAmount}).`)
   }
 
-  // Attempt atomic PostgreSQL RPC execution first (guarantees transaction rollback on error)
-  if (typeof (supabase as any).rpc === "function") {
-    const { data: rpcData, error: rpcError } = await (supabase as any).rpc(
-      "record_customer_payment_with_allocations",
-      {
-        p_customer_id: customerId,
-        p_amount: parsedAmount,
-        p_payment_date: paymentDate,
-        p_payment_method: paymentMethod || "CASH",
-        p_reference: reference?.trim() || null,
-        p_notes: notes?.trim() || null,
-        p_allocations: allocations.map(a => ({
-          credit_id: a.creditId,
-          amount: Number(a.amount),
-          notes: a.notes?.trim() || null
-        }))
-      }
-    )
-
-    if (!rpcError && rpcData) {
-      return {
-        paymentId: rpcData.payment_id,
-        totalAmount: Number(rpcData.total_amount),
-        allocatedAmount: Number(rpcData.allocated_amount),
-        advanceAmount: Number(rpcData.advance_amount)
-      }
-    }
-
-    if (rpcError) {
-      // Distinguish a genuinely missing RPC from business validation, authorization, constraint, or transaction failures
-      const isMissingRpc =
-        rpcError.code === "PGRST202" ||
-        rpcError.code === "42883" ||
-        (typeof rpcError.message === "string" &&
-          (rpcError.message.includes("Could not find the function") ||
-           rpcError.message.toLowerCase().includes("function record_customer_payment_with_allocations") ||
-           rpcError.message.toLowerCase().includes("function public.record_customer_payment_with_allocations")))
-
-      if (isMissingRpc) {
-        throw new Error(
-          "Transactional payment RPC 'record_customer_payment_with_allocations' is not available on database. Please apply migration 20261019151000_payment_allocation_rpc.sql."
-        )
-      }
-
-      // All business validation, authentication, and transaction aborts must fail cleanly
-      throw new Error(rpcError.message || "Payment transaction failed")
-    }
-  }
-
-  // Fallback REST path: Sequential insert with compensating cleanup guard
-  // 1. Insert into reseller_payments
-  const fallbackPayPayload: any = {
-    customer_id: customerId,
-    payment_date: paymentDate,
-    amount: parsedAmount,
-    payment_method: paymentMethod || "CASH",
-    reference: reference?.trim() || null,
-    notes: notes?.trim() || null
-  }
-  if (params.workspace_id) {
-    fallbackPayPayload.workspace_id = params.workspace_id
-  }
-
-  const { data: paymentRecord, error: payError } = await supabase
-    .from("reseller_payments")
-    .insert([fallbackPayPayload])
-    .select()
-    .single()
-
-  if (payError) throw new Error(payError.message)
-
-  // 2. Insert allocations if provided
-  if (allocations.length > 0) {
-    const validAllocations = allocations
-      .filter(a => Number(a.amount) > 0)
-      .map(a => ({
-        payment_id: paymentRecord.id,
-        credit_id: a.creditId,
-        amount: Number(a.amount),
-        notes: a.notes?.trim() || null,
-        ...(params.workspace_id ? { workspace_id: params.workspace_id } : {})
+  // Execute atomic transactional payment creation & allocation via database RPC
+  const { data, error } = await (supabase as any).rpc(
+    "record_customer_payment_with_allocations",
+    {
+      p_customer_id: customerId,
+      p_amount: parsedAmount,
+      p_payment_date: paymentDate,
+      p_payment_method: paymentMethod || "CASH",
+      p_reference: reference?.trim() || null,
+      p_notes: notes?.trim() || null,
+      p_allocations: normalizedAllocations.map(a => ({
+        credit_id: a.credit_id,
+        amount: a.amount,
+        notes: a.notes
       }))
-
-    if (validAllocations.length > 0) {
-      const { error: allocError } = await supabase
-        .from("customer_payment_allocations")
-        .insert(validAllocations)
-
-      if (allocError) {
-        // Compensating rollback attempt
-        try {
-          await supabase.from("reseller_payments").delete().eq("id", paymentRecord.id)
-        } catch {
-          // Log rollback failure
-          console.error("Failed to delete unallocated payment during rollback:", paymentRecord.id)
-        }
-        throw new Error(`Payment allocation failed: ${allocError.message}. Payment record was rolled back.`)
-      }
     }
+  )
+
+  if (error) {
+    throw new Error(error.message || "Failed to record customer payment.")
   }
 
   return {
-    paymentId: paymentRecord.id,
-    totalAmount: parsedAmount,
-    allocatedAmount: totalAllocated,
-    advanceAmount: Math.max(0, parsedAmount - totalAllocated)
+    paymentId: data.payment_id,
+    totalAmount: Number(data.total_amount),
+    allocatedAmount: Number(data.allocated_amount),
+    advanceAmount: Number(data.advance_amount)
   }
 }
 
 /**
  * Allocate an existing payment across customer credit entries.
  */
+export function normalizeCreditId(creditId?: string | null): string | null {
+  if (typeof creditId !== "string") return creditId ?? null
+  const trimmed = creditId.trim()
+  if (!trimmed || trimmed === "null" || trimmed === "undefined") return null
+  return trimmed
+}
+
+export interface ConsolidatedAllocation {
+  credit_id: string | null
+  amount: number
+  notes: string | null
+}
+
+/**
+ * Normalizes credit IDs, rejects negative/non-finite amounts, and consolidates
+ * duplicate target entries (including credit_id = null opening-balance rows).
+ */
+export function consolidateAllocations(
+  allocations: { creditId?: string | null; amount: number; notes?: string }[] = []
+): ConsolidatedAllocation[] {
+  const byTarget = new Map<string, ConsolidatedAllocation>()
+
+  for (const raw of allocations) {
+    const amount = Number(raw.amount)
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new Error("Allocation amount must be a valid non-negative number.")
+    }
+    if (amount === 0) continue
+
+    const creditId = normalizeCreditId(raw.creditId)
+    const key = creditId ?? "__opening_balance__"
+    const notes = raw.notes?.trim() || null
+    const existing = byTarget.get(key)
+
+    if (existing) {
+      existing.amount = Math.round((existing.amount + amount) * 100) / 100
+      if (!existing.notes && notes) existing.notes = notes
+    } else {
+      byTarget.set(key, {
+        credit_id: creditId,
+        amount: Math.round(amount * 100) / 100,
+        notes
+      })
+    }
+  }
+
+  return Array.from(byTarget.values())
+}
+
 export async function allocatePaymentToCredits(
   paymentId: string,
-  allocations: { creditId: string; amount: number; notes?: string }[]
+  allocations: { creditId?: string | null; amount: number; notes?: string }[]
 ): Promise<void> {
-  const validAllocations = allocations
-    .filter(a => Number(a.amount) > 0)
-    .map(a => ({
-      payment_id: paymentId,
-      credit_id: a.creditId,
-      amount: Number(a.amount),
-      notes: a.notes?.trim() || null
-    }))
+  if (!paymentId) throw new Error("Payment ID is required.")
 
-  if (validAllocations.length === 0) return
+  const requested = consolidateAllocations(allocations)
+  if (requested.length === 0) return
 
-  const { error } = await supabase
-    .from("customer_payment_allocations")
-    .upsert(validAllocations, { onConflict: "payment_id,credit_id" })
+  const existing = await getCustomerPaymentAllocations(paymentId)
+  const merged = new Map<string, { creditId: string | null; amount: number; notes?: string }>()
 
-  if (error) throw new Error(error.message)
+  for (const row of existing) {
+    const cid = normalizeCreditId(row.credit_id)
+    const key = cid ?? "__opening_balance__"
+    merged.set(key, {
+      creditId: cid,
+      amount: Number(row.amount || 0),
+      notes: row.notes || undefined
+    })
+  }
+
+  for (const req of requested) {
+    const key = req.credit_id ?? "__opening_balance__"
+    merged.set(key, {
+      creditId: req.credit_id,
+      amount: req.amount,
+      notes: req.notes || undefined
+    })
+  }
+
+  await reallocateExistingPayment(paymentId, Array.from(merged.values()))
 }
 
 /**
@@ -963,192 +928,28 @@ export function calculateCustomerLedgerSummary(
   }
 }
 
-const inFlightCustomerAllocations = new Set<string>()
-
 /**
  * Automatically allocates any unallocated payments for a customer across their pending credits
- * in chronological order (FIFO / oldest entries first).
- *
- * Attempts transactional PostgreSQL RPC execution first. If the RPC migration is pending
- * in the target database, safely falls back to single-session client-side REST allocation.
- * Any non-missing RPC errors (e.g. authorization, transaction abort) are thrown explicitly.
+ * in chronological order (FIFO) via the authoritative database RPC.
  */
-export async function autoAllocateCustomerPayments(customerId: string): Promise<{ allocatedCount: number; totalAllocated: number }> {
+export async function autoAllocateCustomerPayments(
+  customerId: string
+): Promise<{ allocatedCount: number; totalAllocated: number }> {
   if (!customerId) throw new Error("Customer ID is required.")
 
-  if (inFlightCustomerAllocations.has(customerId)) {
-    throw new Error("An allocation operation is already in progress for this customer. Please wait for it to complete.")
+  const { data, error } = await (supabase as any).rpc(
+    "auto_allocate_customer_payments_rpc",
+    { p_customer_id: customerId }
+  )
+
+  if (error) {
+    throw new Error(error.message || "Failed to auto-allocate customer payments.")
   }
-  inFlightCustomerAllocations.add(customerId)
 
-  try {
-    // 1. Attempt transactional RPC auto-allocation first if supported by the database
-    if (typeof (supabase as any)?.rpc === "function") {
-      const { data: rpcData, error: rpcError } = await (supabase as any).rpc(
-        "auto_allocate_customer_payments_rpc",
-        { p_customer_id: customerId }
-      )
-
-      if (!rpcError) {
-        const result = rpcData as { allocatedCount?: number; totalAllocated?: number } | null
-        return {
-          allocatedCount: Number(result?.allocatedCount || 0),
-          totalAllocated: Number(result?.totalAllocated || 0),
-        }
-      }
-
-      // Check if error is strictly that the RPC function has not yet been applied to the database schema
-      const isRpcMissing =
-        rpcError.code === "PGRST202" || // PostgREST function not found
-        rpcError.code === "42883" || // PostgreSQL undefined function
-        Boolean(
-          rpcError.message && (
-            rpcError.message.includes("function") && rpcError.message.includes("does not exist") ||
-            rpcError.message.includes("Could not find the function")
-          )
-        )
-
-      if (!isRpcMissing) {
-        // Any other database error (authorization 42501, check constraints, lock timeout, etc.)
-        // MUST NOT be silently swallowed or bypassed with an unsafe fallback!
-        throw new Error(`Auto-allocation RPC failed: ${rpcError.message}`)
-      }
-    }
-
-    // 2. Fallback: REST client-side allocation (only used when RPC migration is not yet applied)
-    // Fetch customer opening balance to ensure historical opening debt is accounted for
-    let remainingOpeningDebt = 0
-    const custQuery = supabase.from("reseller_customers")
-    if (custQuery && typeof custQuery.select === "function") {
-      try {
-        const { data: customer } = await custQuery
-          .select("opening_balance")
-          .eq("id", customerId)
-          .single()
-        if (customer?.opening_balance) {
-          remainingOpeningDebt = Math.max(0, Number(customer.opening_balance))
-        }
-      } catch {
-        remainingOpeningDebt = 0
-      }
-    }
-
-    // Fetch customer's payments and their existing allocations
-    const { data: payments, error: payError } = await supabase
-      .from("reseller_payments")
-      .select(`
-        id,
-        amount,
-        payment_date,
-        created_at,
-        allocations:customer_payment_allocations(id, amount, credit_id)
-      `)
-      .eq("customer_id", customerId)
-      .order("payment_date", { ascending: true })
-      .order("created_at", { ascending: true })
-
-    if (payError) throw new Error(payError.message)
-    if (!payments || payments.length === 0) return { allocatedCount: 0, totalAllocated: 0 }
-
-    // Fetch customer's pending credits
-    const { data: credits, error: credError } = await supabase
-      .from("customer_credits")
-      .select("id, total_amount, amount_paid, balance, entry_date, created_at")
-      .eq("customer_id", customerId)
-      .gt("balance", 0)
-      .order("entry_date", { ascending: true })
-      .order("created_at", { ascending: true })
-
-    if (credError) throw new Error(credError.message)
-    if (!credits || credits.length === 0) return { allocatedCount: 0, totalAllocated: 0 }
-
-    const creditRemainingMap: Record<string, number> = {}
-    credits.forEach(c => {
-      creditRemainingMap[c.id] = Number(c.balance || 0)
-    })
-
-    const newAllocations: Array<{ payment_id: string; credit_id: string; amount: number; notes: string }> = []
-    const updatedAllocations: Array<{ id: string; amount: number }> = []
-    let totalAllocatedSum = 0
-
-    for (const payment of payments) {
-      const existingAllocations = (payment.allocations || []) as Array<{ id: string; amount: number; credit_id?: string }>
-      const existingAllocSum = existingAllocations.reduce((s, a) => s + Number(a.amount || 0), 0)
-      let paymentUnallocated = Math.max(0, Number(payment.amount || 0) - existingAllocSum)
-
-      if (paymentUnallocated <= 0.001) continue
-
-      // Standalone payments first satisfy historical opening balance debt in FIFO chronological order
-      if (remainingOpeningDebt > 0.005) {
-        const usedForOpening = Math.min(remainingOpeningDebt, paymentUnallocated)
-        paymentUnallocated -= usedForOpening
-        remainingOpeningDebt -= usedForOpening
-      }
-
-      if (paymentUnallocated <= 0.001) continue
-
-      for (const credit of credits) {
-        if (paymentUnallocated <= 0.001) break
-        const remainingCredBal = creditRemainingMap[credit.id] || 0
-        if (remainingCredBal <= 0.001) continue
-
-        const allocAmt = Math.min(paymentUnallocated, remainingCredBal)
-        if (allocAmt > 0) {
-          const roundedAlloc = Math.round(allocAmt * 100) / 100
-
-          const existingPair = existingAllocations.find(a => a.credit_id === credit.id)
-          if (existingPair) {
-            const oldAmount = Number(existingPair.amount || 0)
-            const targetAmount = Math.round((oldAmount + roundedAlloc) * 100) / 100
-            const actualDelta = Math.round((targetAmount - oldAmount) * 100) / 100
-
-            if (actualDelta > 0) {
-              updatedAllocations.push({
-                id: existingPair.id,
-                amount: targetAmount
-              })
-              paymentUnallocated -= actualDelta
-              creditRemainingMap[credit.id] -= actualDelta
-              totalAllocatedSum += actualDelta
-            }
-          } else {
-            newAllocations.push({
-              payment_id: payment.id,
-              credit_id: credit.id,
-              amount: roundedAlloc,
-              notes: "Auto-allocated payment"
-            })
-            paymentUnallocated -= roundedAlloc
-            creditRemainingMap[credit.id] -= roundedAlloc
-            totalAllocatedSum += roundedAlloc
-          }
-        }
-      }
-    }
-
-    if (newAllocations.length > 0) {
-      const { error: insError } = await supabase
-        .from("customer_payment_allocations")
-        .insert(newAllocations)
-
-      if (insError) throw new Error(insError.message)
-    }
-
-    for (const upd of updatedAllocations) {
-      const { error: updError } = await supabase
-        .from("customer_payment_allocations")
-        .update({ amount: upd.amount })
-        .eq("id", upd.id)
-
-      if (updError) throw new Error(updError.message)
-    }
-
-    return {
-      allocatedCount: newAllocations.length + updatedAllocations.length,
-      totalAllocated: Math.round(totalAllocatedSum * 100) / 100
-    }
-  } finally {
-    inFlightCustomerAllocations.delete(customerId)
+  const result = data as { allocatedCount?: number; totalAllocated?: number } | null
+  return {
+    allocatedCount: Number(result?.allocatedCount || 0),
+    totalAllocated: Number(result?.totalAllocated || 0)
   }
 }
 
@@ -1157,49 +958,34 @@ export async function autoAllocateCustomerPayments(customerId: string): Promise<
  */
 export async function reallocateExistingPayment(
   paymentId: string,
-  allocations: { creditId: string; amount: number; notes?: string }[]
+  allocations: { creditId?: string | null; amount: number; notes?: string }[]
 ): Promise<void> {
   if (!paymentId) throw new Error("Payment ID is required.")
 
-  const { data: payment, error: pErr } = await supabase
-    .from("reseller_payments")
-    .select("id, amount, workspace_id")
-    .eq("id", paymentId)
-    .single()
+  const consolidated = consolidateAllocations(allocations)
 
-  if (pErr) throw new Error(pErr.message)
+  const { error } = await (supabase as any).rpc(
+    "update_reseller_payment_with_allocations",
+    {
+      p_payment_id: paymentId,
+      p_amount: null,
+      p_payment_date: null,
+      p_payment_method: null,
+      p_reference: null,
+      p_notes: null,
+      p_clear_reference: false,
+      p_clear_notes: false,
+      p_replace_allocations: true,
+      p_allocations: consolidated.map(a => ({
+        credit_id: a.credit_id,
+        amount: a.amount,
+        notes: a.notes
+      }))
+    }
+  )
 
-  const paymentAmount = Number(payment.amount || 0)
-  const totalAllocated = allocations.reduce((sum, a) => sum + Number(a.amount || 0), 0)
-
-  if (totalAllocated > paymentAmount + 0.01) {
-    throw new Error(`Total allocated (${totalAllocated}) cannot exceed payment amount (${paymentAmount}).`)
-  }
-
-  // Delete existing allocations for this payment
-  const { error: delErr } = await supabase
-    .from("customer_payment_allocations")
-    .delete()
-    .eq("payment_id", paymentId)
-
-  if (delErr) throw new Error(delErr.message)
-
-  const validAllocs = allocations
-    .filter(a => Number(a.amount) > 0)
-    .map(a => ({
-      payment_id: paymentId,
-      credit_id: a.creditId,
-      amount: Number(a.amount),
-      notes: a.notes?.trim() || null,
-      ...(payment.workspace_id ? { workspace_id: payment.workspace_id } : {})
-    }))
-
-  if (validAllocs.length > 0) {
-    const { error: insErr } = await supabase
-      .from("customer_payment_allocations")
-      .insert(validAllocs)
-
-    if (insErr) throw new Error(insErr.message)
+  if (error) {
+    throw new Error(error.message || "Failed to update payment allocations.")
   }
 }
 

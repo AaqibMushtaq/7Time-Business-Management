@@ -183,6 +183,11 @@ export default function RecordResellerPaymentModal({
       return
     }
 
+    if (currentWorkspace?.id && currentReseller?.workspace_id && currentWorkspace.id !== currentReseller.workspace_id) {
+      setFormError("Selected contact does not belong to the active workspace.")
+      return
+    }
+
     // Format allocations array
     const allocArray = Object.entries(allocations)
       .map(([creditId, amtStr]) => ({
@@ -190,7 +195,17 @@ export default function RecordResellerPaymentModal({
         amount: parseFloat(amtStr),
         notes: "Payment allocation"
       }))
-      .filter(a => a.amount > 0)
+      .filter(a => Number.isFinite(a.amount) && a.amount > 0)
+
+    const creditById = new Map(customerCredits.map(c => [c.id, c]))
+    for (const alloc of allocArray) {
+      const credit = creditById.get(alloc.creditId)
+      if (credit && alloc.amount > Number(credit.balance || 0) + 0.01) {
+        const label = credit.product_name || credit.description || credit.entry_type
+        setFormError(`Allocation for "${label}" (${formatMoney(alloc.amount)}) exceeds remaining due (${formatMoney(credit.balance)}).`)
+        return
+      }
+    }
 
     mutation.mutate({
       customerId,
@@ -199,7 +214,8 @@ export default function RecordResellerPaymentModal({
       paymentMethod: paymentMethod || "CASH",
       reference: reference.trim() || undefined,
       notes: notes.trim() || undefined,
-      allocations: allocArray
+      allocations: allocArray,
+      workspace_id: currentWorkspace?.id || currentReseller?.workspace_id || undefined
     })
   }
 

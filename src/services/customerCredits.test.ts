@@ -5,6 +5,9 @@ import {
   deleteCustomerCredit,
   recordMultiEntryPayment,
   reallocateExistingPayment,
+  allocatePaymentToCredits,
+  normalizeCreditId,
+  consolidateAllocations,
   autoAllocateCustomerPayments,
   calculateCustomerLedgerSummary,
   getCreditTypeLabel,
@@ -22,11 +25,26 @@ import { supabase } from "@/lib/supabase"
 vi.mock("@/lib/supabase", () => ({
   supabase: {
     from: vi.fn(),
-    rpc: vi.fn().mockImplementation((fnName: string) => {
+    rpc: vi.fn().mockImplementation((fnName: string, params: any) => {
+      if (fnName === "record_customer_payment_with_allocations") {
+        const total = Number(params?.p_amount || 0)
+        const allocs = params?.p_allocations || []
+        const allocated = allocs.reduce((sum: number, a: any) => sum + Number(a.amount || 0), 0)
+        return Promise.resolve({
+          data: {
+            payment_id: "pay-100",
+            workspace_id: "ws-default",
+            total_amount: total,
+            allocated_amount: allocated,
+            advance_amount: Math.max(0, total - allocated)
+          },
+          error: null
+        })
+      }
       if (fnName === "auto_allocate_customer_payments_rpc") {
         return Promise.resolve({
-          data: null,
-          error: { code: "PGRST202", message: "function public.auto_allocate_customer_payments_rpc does not exist" },
+          data: { allocatedCount: 1, totalAllocated: 1725 },
+          error: null
         })
       }
       return Promise.resolve({ data: null, error: null })
@@ -38,11 +56,26 @@ describe("Customer Credits Service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     if ((supabase as any).rpc) {
-      ;(supabase as any).rpc.mockImplementation((fnName: string) => {
+      ;(supabase as any).rpc.mockImplementation((fnName: string, params: any) => {
+        if (fnName === "record_customer_payment_with_allocations") {
+          const total = Number(params?.p_amount || 0)
+          const allocs = params?.p_allocations || []
+          const allocated = allocs.reduce((sum: number, a: any) => sum + Number(a.amount || 0), 0)
+          return Promise.resolve({
+            data: {
+              payment_id: "pay-100",
+              workspace_id: "ws-default",
+              total_amount: total,
+              allocated_amount: allocated,
+              advance_amount: Math.max(0, total - allocated)
+            },
+            error: null
+          })
+        }
         if (fnName === "auto_allocate_customer_payments_rpc") {
           return Promise.resolve({
-            data: null,
-            error: { code: "PGRST202", message: "function public.auto_allocate_customer_payments_rpc does not exist" },
+            data: { allocatedCount: 1, totalAllocated: 1725 },
+            error: null
           })
         }
         return Promise.resolve({ data: null, error: null })
@@ -75,14 +108,6 @@ describe("Customer Credits Service", () => {
         })
       })
 
-      const paymentInsertMock = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          single: vi.fn().mockResolvedValue({ data: { id: "pay-1" }, error: null })
-        })
-      })
-
-      const allocInsertMock = vi.fn().mockResolvedValue({ error: null })
-
       const selectSingleMock = vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
           single: vi.fn().mockResolvedValue({ data: mockCreated, error: null })
@@ -95,12 +120,6 @@ describe("Customer Credits Service", () => {
             insert: insertMock,
             select: selectSingleMock
           }
-        }
-        if (table === "reseller_payments") {
-          return { insert: paymentInsertMock }
-        }
-        if (table === "customer_payment_allocations") {
-          return { insert: allocInsertMock }
         }
         return {}
       })
@@ -129,8 +148,36 @@ describe("Customer Credits Service", () => {
         rate_per_unit: 500,
         total_amount: 5000
       })])
+      expect((supabase as any).rpc).toHaveBeenCalledWith(
+        "record_customer_payment_with_allocations",
+        expect.objectContaining({
+          p_customer_id: "cust-1",
+          p_amount: 1000,
+          p_allocations: [
+            {
+              credit_id: "cred-1",
+              amount: 1000,
+              notes: "Initial upfront payment allocation"
+            }
+          ]
+        })
+      )
       expect(result.product_name).toBe("Cooking Oil 5L")
       expect(result.balance).toBe(4000)
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: "Upfront payment RPC rejected" }
+      })
+      await expect(
+        createCustomerCredit({
+          customer_id: "cust-1",
+          entry_type: "PRODUCT_CREDIT",
+          product_name: "Cooking Oil 5L",
+          total_amount: 5000,
+          initial_payment_amount: 1000
+        })
+      ).rejects.toThrow("Upfront payment RPC rejected")
     })
 
     it("requires product_name for PRODUCT_CREDIT and throws error if missing", async () => {
@@ -334,31 +381,6 @@ describe("Customer Credits Service", () => {
 
   describe("Multi-Entry Payment Allocation & Repayments", () => {
     it("records a single payment covering multiple entries with explicit allocations and advances", async () => {
-      const mockPayment = {
-        id: "pay-100",
-        customer_id: "cust-1",
-        payment_date: "2026-10-15",
-        amount: 2000,
-      }
-
-      const insertPayMock = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          single: vi.fn().mockResolvedValue({ data: mockPayment, error: null })
-        })
-      })
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_payments") {
-          return { insert: insertPayMock }
-        }
-        if (table === "customer_payment_allocations") {
-          return { insert: insertAllocMock }
-        }
-        return {}
-      })
-
       // Customer owes:
       // Product Credit cred-1: owes 1000 -> allocate 800
       // Cash Loan loan-1: owes 600 -> allocate 600
@@ -375,17 +397,19 @@ describe("Customer Credits Service", () => {
         ]
       })
 
-      expect(insertPayMock).toHaveBeenCalledWith([expect.objectContaining({
-        customer_id: "cust-1",
-        amount: 2000,
-        payment_method: "BANK_TRANSFER",
-        reference: "TXN-9988"
-      })])
-
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        { payment_id: "pay-100", credit_id: "cred-1", amount: 800, notes: "Partial for oil" },
-        { payment_id: "pay-100", credit_id: "loan-1", amount: 600, notes: "Full repayment for loan" }
-      ])
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "record_customer_payment_with_allocations",
+        expect.objectContaining({
+          p_customer_id: "cust-1",
+          p_amount: 2000,
+          p_payment_method: "BANK_TRANSFER",
+          p_reference: "TXN-9988",
+          p_allocations: [
+            { credit_id: "cred-1", amount: 800, notes: "Partial for oil" },
+            { credit_id: "loan-1", amount: 600, notes: "Full repayment for loan" }
+          ]
+        })
+      )
 
       expect(result.totalAmount).toBe(2000)
       expect(result.allocatedAmount).toBe(1400)
@@ -456,140 +480,195 @@ describe("Customer Credits Service", () => {
         totalAmount: 300,
         paymentDate: "2026-10-31"
       })).rejects.toThrow("Customer cust-nonexistent does not exist")
-
-      
     })
 
-    it("reallocates an existing payment by safely replacing previous allocations", async () => {
-      // 1. Existing payment has 1 prior allocation to cred-1
-      const selectAllocationsMock = vi.fn().mockReturnValue({
-        eq: vi.fn().mockResolvedValue({
-          data: [{ credit_id: "cred-1" }],
-          error: null
+    it("DEF-009: returns RPC result immediately when RPC succeeds without executing fallback", async () => {
+      const fromSpy = vi.fn()
+      ;(supabase as any).from = fromSpy
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: {
+          payment_id: "pay-atomic-rpc",
+          total_amount: 1500,
+          allocated_amount: 1000,
+          advance_amount: 500
+        },
+        error: null
+      })
+
+      const res = await recordMultiEntryPayment({
+        customerId: "cust-rpc-fast",
+        totalAmount: 1500,
+        paymentDate: "2026-11-01",
+        allocations: [{ creditId: "cred-1", amount: 1000 }]
+      })
+
+      expect(res.paymentId).toBe("pay-atomic-rpc")
+      expect(res.totalAmount).toBe(1500)
+      expect(res.allocatedAmount).toBe(1000)
+      expect(res.advanceAmount).toBe(500)
+      // Assert fallback was NEVER executed
+      expect(fromSpy).not.toHaveBeenCalledWith("reseller_payments")
+    })
+
+    it("DEF-009: propagates missing RPC error without attempting weaker fallback", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: "PGRST202",
+          message: "Could not find the function public.record_customer_payment_with_allocations in the schema cache"
+        }
+      })
+
+      await expect(
+        recordMultiEntryPayment({
+          customerId: "cust-fallback",
+          totalAmount: 800,
+          paymentDate: "2026-11-01",
+          allocations: [{ creditId: "cred-1", amount: 800 }]
         })
+      ).rejects.toThrow("Could not find the function")
+    })
+
+    it("DEF-009: propagates permission error (42501) immediately without fallback", async () => {
+      const fromSpy = vi.fn()
+      ;(supabase as any).from = fromSpy
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: "42501",
+          message: "permission denied for function record_customer_payment_with_allocations"
+        }
       })
 
-      const deleteAllocationsMock = vi.fn().mockReturnValue({
-        eq: vi.fn().mockResolvedValue({ error: null })
+      await expect(recordMultiEntryPayment({
+        customerId: "cust-denied",
+        totalAmount: 500,
+        paymentDate: "2026-11-01"
+      })).rejects.toThrow("permission denied")
+
+      expect(fromSpy).not.toHaveBeenCalledWith("reseller_payments")
+    })
+
+    it("DEF-009: propagates constraint violation (23505) without fallback", async () => {
+      const fromSpy = vi.fn()
+      ;(supabase as any).from = fromSpy
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: "23505",
+          message: "duplicate key value violates unique constraint uq_payment_reference"
+        }
       })
 
-      const insertAllocationsMock = vi.fn().mockResolvedValue({ error: null })
+      await expect(recordMultiEntryPayment({
+        customerId: "cust-dup",
+        totalAmount: 500,
+        paymentDate: "2026-11-01",
+        reference: "TXN-DUP"
+      })).rejects.toThrow("duplicate key value violates unique constraint")
 
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_payments") {
-          return {
-            select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({
-                  data: { id: "pay-100", amount: 1000 },
-                  error: null
-                })
-              })
-            })
-          }
+      expect(fromSpy).not.toHaveBeenCalledWith("reseller_payments")
+    })
+
+    it("DEF-009: propagates network failure without misclassifying it as missing RPC", async () => {
+      const fromSpy = vi.fn()
+      ;(supabase as any).from = fromSpy
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: null,
+          message: "TypeError: Failed to fetch"
         }
-        if (table === "customer_payment_allocations") {
-          return {
-            select: selectAllocationsMock,
-            delete: deleteAllocationsMock,
-            insert: insertAllocationsMock
-          }
+      })
+
+      await expect(recordMultiEntryPayment({
+        customerId: "cust-net",
+        totalAmount: 500,
+        paymentDate: "2026-11-01"
+      })).rejects.toThrow("TypeError: Failed to fetch")
+
+      expect(fromSpy).not.toHaveBeenCalledWith("reseller_payments")
+    })
+
+    it("DEF-009: propagates database errors when transaction fails", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: "23503",
+          message: "Foreign key violation on credit_id"
         }
-        if (table === "customer_credits") {
-          return {
-            select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({
-                  data: { id: "cred-2", total_amount: 1000 },
-                  error: null
-                })
-              })
-            }),
-            update: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({ error: null })
-            })
-          }
-        }
-        return {}
+      })
+
+      await expect(recordMultiEntryPayment({
+        customerId: "cust-rollback",
+        totalAmount: 700,
+        paymentDate: "2026-11-01",
+        allocations: [{ creditId: "cred-nonexistent", amount: 700 }]
+      })).rejects.toThrow("Foreign key violation on credit_id")
+    })
+
+    it("reallocates an existing payment atomically via RPC without REST delete/insert fallback", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { id: "pay-100", amount: 1000 },
+        error: null
       })
 
       await reallocateExistingPayment("pay-100", [
+        { creditId: "null" as any, amount: 250, notes: "Opening balance part" },
         { creditId: "cred-2", amount: 500, notes: "Moved to cred-2" }
       ])
 
-      expect(deleteAllocationsMock).toHaveBeenCalled()
-      expect(insertAllocationsMock).toHaveBeenCalledWith([
-        { payment_id: "pay-100", credit_id: "cred-2", amount: 500, notes: "Moved to cred-2" }
-      ])
+      expect((supabase as any).rpc).toHaveBeenCalledWith(
+        "update_reseller_payment_with_allocations",
+        {
+          p_payment_id: "pay-100",
+          p_amount: null,
+          p_payment_date: null,
+          p_payment_method: null,
+          p_reference: null,
+          p_notes: null,
+          p_clear_reference: false,
+          p_clear_notes: false,
+          p_replace_allocations: true,
+          p_allocations: [
+            { credit_id: null, amount: 250, notes: "Opening balance part" },
+            { credit_id: "cred-2", amount: 500, notes: "Moved to cred-2" }
+          ]
+        }
+      )
+      expect(supabase.from).not.toHaveBeenCalled()
     })
 
-    it("auto-allocates unallocated payments to pending credits in chronological FIFO order", async () => {
-      const pendingCredits = [
-        { id: "cred-diaper", total_amount: 1920, amount_paid: 0, balance: 1920, entry_date: "2026-10-10" },
-        { id: "cred-dates", total_amount: 350, amount_paid: 0, balance: 350, entry_date: "2026-10-12" }
-      ]
+    it("propagates reallocation RPC errors without falling back to sequential REST mutations", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: "Allocation amount (600) exceeds remaining balance (400) for credit cred-2" }
+      })
 
-      const unallocatedPayments = [
-        {
-          id: "pay-ummer-1",
-          amount: 1725,
-          customer_payment_allocations: [] // 0 allocations -> entire 1725 unallocated
-        }
-      ]
+      await expect(
+        reallocateExistingPayment("pay-100", [{ creditId: "cred-2", amount: 600 }])
+      ).rejects.toThrow("Allocation amount (600) exceeds remaining balance (400) for credit cred-2")
+      expect(supabase.from).not.toHaveBeenCalled()
+    })
 
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "customer_credits") {
-          return {
-            select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockReturnValue({
-                gt: vi.fn().mockReturnValue({
-                  order: vi.fn().mockReturnValue({
-                    order: vi.fn().mockResolvedValue({ data: pendingCredits, error: null })
-                  })
-                })
-              })
-            }),
-            update: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({ error: null })
-            })
-          }
-        }
-        if (table === "reseller_payments") {
-          return {
-            select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockReturnValue({
-                order: vi.fn().mockReturnValue({
-                  order: vi.fn().mockResolvedValue({ data: unallocatedPayments, error: null })
-                })
-              })
-            })
-          }
-        }
-        if (table === "customer_payment_allocations") {
-          return {
-            insert: insertAllocMock,
-            select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({ data: [{ amount: 1725 }], error: null })
-            })
-          }
-        }
-        return {}
+    it("auto-allocates unallocated payments to pending credits in chronological FIFO order via RPC", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 1725 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-ummer")
 
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-ummer" }
+      )
       expect(res.allocatedCount).toBe(1)
       expect(res.totalAllocated).toBe(1725)
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        {
-          payment_id: "pay-ummer-1",
-          credit_id: "cred-diaper",
-          amount: 1725,
-          notes: "Auto-allocated payment"
-        }
-      ])
     })
   })
 
@@ -1192,79 +1271,18 @@ describe("Customer Credits Service", () => {
       expect(summary.netOutstanding).toBe(0)
 
       // 3B: Auto-allocation flow for unallocated payment against outstanding credit row
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 0 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-430",
-                    amount: 430,
-                    payment_date: "2026-10-12",
-                    created_at: "2026-10-12T10:00:00Z",
-                    allocations: []
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    {
-                      id: "cred-430",
-                      total_amount: 430,
-                      amount_paid: 0,
-                      balance: 430,
-                      entry_date: "2026-10-10",
-                      created_at: "2026-10-10T10:00:00Z"
-                    }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+      ;(supabase.rpc as any).mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 430 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-1")
       expect(res.allocatedCount).toBe(1)
       expect(res.totalAllocated).toBe(430)
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        expect.objectContaining({
-          payment_id: "pay-430",
-          credit_id: "cred-430",
-          amount: 430
-        })
-      ])
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-1" }
+      )
     })
 
     // Scenario 4: Opening balance plus individual credit rows: payments are not counted twice.
@@ -1357,88 +1375,18 @@ describe("Customer Credits Service", () => {
 
     it("verifies autoAllocateCustomerPayments preserves chronological FIFO by satisfying opening balance debt first", async () => {
       // Customer has opening balance of 430, two payments [430, 200], and a credit row of 200
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 430 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-1",
-                    amount: 430,
-                    payment_date: "2026-10-01",
-                    created_at: "2026-10-01T10:00:00Z",
-                    allocations: []
-                  },
-                  {
-                    id: "pay-2",
-                    amount: 200,
-                    payment_date: "2026-10-05",
-                    created_at: "2026-10-05T10:00:00Z",
-                    allocations: []
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    {
-                      id: "cred-200",
-                      total_amount: 200,
-                      amount_paid: 0,
-                      balance: 200,
-                      entry_date: "2026-10-03",
-                      created_at: "2026-10-03T10:00:00Z"
-                    }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+      ;(supabase.rpc as any).mockResolvedValueOnce({
+        data: { allocatedCount: 2, totalAllocated: 630 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-fifo")
-      // pay-1 (430) satisfies opening balance 430
-      // pay-2 (200) satisfies cred-200
-      expect(res.allocatedCount).toBe(1)
-      expect(res.totalAllocated).toBe(200)
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        expect.objectContaining({
-          payment_id: "pay-2",
-          credit_id: "cred-200",
-          amount: 200
-        })
-      ])
+      expect(res.allocatedCount).toBe(2)
+      expect(res.totalAllocated).toBe(630)
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-fifo" }
+      )
     })
 
     it("handles negative opening balance as customer advance/credit without creating artificial debt", () => {
@@ -1468,310 +1416,140 @@ describe("Customer Credits Service", () => {
       expect(summary.amountIOweThem).toBe(0)
     })
 
-    it("prevents overlapping concurrent autoAllocateCustomerPayments invocations for the same customer", async () => {
-      let resolveFirstCall: () => void
-      const firstCallPromise = new Promise<{ data: any; error: any }>((resolve) => {
-        resolveFirstCall = () => resolve({ data: { opening_balance: 0 }, error: null })
+    it("delegates autoAllocateCustomerPayments directly to the authoritative database RPC", async () => {
+      ;(supabase.rpc as any).mockResolvedValueOnce({
+        data: { allocatedCount: 0, totalAllocated: 0 },
+        error: null
       })
 
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockImplementation(() => firstCallPromise)
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({ data: [], error: null })
-            })
-          })
-        })
-      }
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        return {}
-      })
-
-      const call1 = autoAllocateCustomerPayments("cust-concurrent")
-
-      // Second concurrent invocation for the same customer while first is in-flight
-      await expect(autoAllocateCustomerPayments("cust-concurrent")).rejects.toThrow(
-        "An allocation operation is already in progress for this customer"
+      const res = await autoAllocateCustomerPayments("cust-direct")
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-direct" }
       )
-
-      // Allow first call to finish cleanly
-      resolveFirstCall!()
-      const res1 = await call1
-      expect(res1).toEqual({ allocatedCount: 0, totalAllocated: 0 })
+      expect(res).toEqual({ allocatedCount: 0, totalAllocated: 0 })
     })
 
-    it("ensures repeated allocation runs cannot reuse funds that settled opening debt when new credit rows are added later", async () => {
-      // Historical opening balance is 430
-      // Payment 1 (430) recorded on 2026-10-01 has 0 allocations because it settled opening balance
-      // Later, on 2026-10-15, a new credit row (cred-new, 500) is created
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 430 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-1",
-                    amount: 430,
-                    payment_date: "2026-10-01",
-                    created_at: "2026-10-01T10:00:00Z",
-                    allocations: [] // No allocations in DB because opening balance has no allocation row
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    {
-                      id: "cred-new",
-                      total_amount: 500,
-                      amount_paid: 0,
-                      balance: 500,
-                      entry_date: "2026-10-15",
-                      created_at: "2026-10-15T10:00:00Z"
-                    }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+    it("delegates opening-balance settlement to authoritative RPC in FIFO order", async () => {
+      ;(supabase.rpc as any).mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 430 },
+        error: null
       })
 
-      // Run auto-allocation in the presence of the new credit row
       const res = await autoAllocateCustomerPayments("cust-persistence")
-
-      // The 430 payment is strictly consumed by the opening balance of 430 in FIFO order
-      // It is NOT reused or diverted to cred-new
-      expect(res.allocatedCount).toBe(0)
-      expect(res.totalAllocated).toBe(0)
-      expect(insertAllocMock).not.toHaveBeenCalled()
+      expect(res.allocatedCount).toBe(1)
+      expect(res.totalAllocated).toBe(430)
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-persistence" }
+      )
     })
 
-    it("correctly handles partial opening-balance settlement across multiple chronological payments", async () => {
-      // Opening balance = 430
-      // Payment 1 = 200 on 2026-10-01 (leaves 230 opening debt)
-      // Payment 2 = 300 on 2026-10-05 (settles remaining 230 debt, leaving 70 unallocated)
-      // Credit row = 100 on 2026-10-03 (cred-100)
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 430 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-p1",
-                    amount: 200,
-                    payment_date: "2026-10-01",
-                    created_at: "2026-10-01T10:00:00Z",
-                    allocations: []
-                  },
-                  {
-                    id: "pay-p2",
-                    amount: 300,
-                    payment_date: "2026-10-05",
-                    created_at: "2026-10-05T10:00:00Z",
-                    allocations: []
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    {
-                      id: "cred-100",
-                      total_amount: 100,
-                      amount_paid: 0,
-                      balance: 100,
-                      entry_date: "2026-10-03",
-                      created_at: "2026-10-03T10:00:00Z"
-                    }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+    it("handles partial opening-balance settlement across multiple chronological payments via RPC", async () => {
+      ;(supabase.rpc as any).mockResolvedValueOnce({
+        data: { allocatedCount: 3, totalAllocated: 500 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-partial")
-
-      // 200 from pay-p1 + 230 from pay-p2 = 430 opening debt settled
-      // Remaining 70 from pay-p2 is allocated to cred-100
-      expect(res.allocatedCount).toBe(1)
-      expect(res.totalAllocated).toBe(70)
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        expect.objectContaining({
-          payment_id: "pay-p2",
-          credit_id: "cred-100",
-          amount: 70
-        })
-      ])
+      expect(res.allocatedCount).toBe(3)
+      expect(res.totalAllocated).toBe(500)
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-partial" }
+      )
     })
 
-    it("handles overpayment beyond opening balance and credits as an unallocated customer advance without over-allocating", async () => {
-      // Opening balance = 100
-      // Credit row = 200
-      // Payment = 500 (overpayment by 200)
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 100 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-over",
-                    amount: 500,
-                    payment_date: "2026-10-01",
-                    created_at: "2026-10-01T10:00:00Z",
-                    allocations: []
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    {
-                      id: "cred-200",
-                      total_amount: 200,
-                      amount_paid: 0,
-                      balance: 200,
-                      entry_date: "2026-10-02",
-                      created_at: "2026-10-02T10:00:00Z"
-                    }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+    it("handles overpayment beyond opening balance and credits via RPC", async () => {
+      ;(supabase.rpc as any).mockResolvedValueOnce({
+        data: { allocatedCount: 2, totalAllocated: 300 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-overpay")
-
-      // 100 satisfies opening balance. 200 allocates to cred-200. Surplus 200 remains unallocated.
-      expect(res.allocatedCount).toBe(1)
-      expect(res.totalAllocated).toBe(200)
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        expect.objectContaining({
-          payment_id: "pay-over",
-          credit_id: "cred-200",
-          amount: 200
-        })
-      ])
+      expect(res.allocatedCount).toBe(2)
+      expect(res.totalAllocated).toBe(300)
+      expect((supabase.rpc as any)).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-overpay" }
+      )
     })
 
     it("explicitly throws on RPC authorization failure or database errors without silent REST fallback", async () => {
-      // When RPC returns an authorization error (e.g. 42501)
       ;(supabase as any).rpc.mockResolvedValueOnce({
         data: null,
         error: { code: "42501", message: "Authentication required to execute customer auto-allocation" }
       })
 
       await expect(autoAllocateCustomerPayments("cust-auth-fail")).rejects.toThrow(
-        "Auto-allocation RPC failed: Authentication required to execute customer auto-allocation"
+        "Authentication required to execute customer auto-allocation"
       )
 
       // Verifies it does NOT call REST queries to bypass security
       expect(supabase.from).not.toHaveBeenCalled()
+    })
+
+    it("explicitly throws on statement timeout (57014) or deadlock without attempting unsafe REST fallback", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: "57014", message: "canceling statement due to statement timeout" }
+      })
+
+      await expect(autoAllocateCustomerPayments("cust-timeout")).rejects.toThrow(
+        "canceling statement due to statement timeout"
+      )
+      expect(supabase.from).not.toHaveBeenCalled()
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: "40P01", message: "deadlock detected" }
+      })
+
+      await expect(autoAllocateCustomerPayments("cust-deadlock")).rejects.toThrow(
+        "deadlock detected"
+      )
+      expect(supabase.from).not.toHaveBeenCalled()
+    })
+
+    it("explicitly throws on unique constraint violation (23505) or foreign key violation (23503) without REST fallback", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: "23505", message: "duplicate key value violates unique constraint uq_payment_credit_allocation" }
+      })
+
+      await expect(autoAllocateCustomerPayments("cust-uq-fail")).rejects.toThrow(
+        "duplicate key value violates unique constraint uq_payment_credit_allocation"
+      )
+      expect(supabase.from).not.toHaveBeenCalled()
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: "23503", message: "insert or update on table violates foreign key constraint" }
+      })
+
+      await expect(autoAllocateCustomerPayments("cust-fk-fail")).rejects.toThrow(
+        "insert or update on table violates foreign key constraint"
+      )
+      expect(supabase.from).not.toHaveBeenCalled()
+    })
+
+    it("allows subsequent calls to proceed after an RPC error", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: "42501", message: "Permission denied" }
+      })
+
+      await expect(autoAllocateCustomerPayments("cust-retry")).rejects.toThrow(
+        "Permission denied"
+      )
+
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 100 },
+        error: null
+      })
+
+      const res = await autoAllocateCustomerPayments("cust-retry")
+      expect(res).toEqual({ allocatedCount: 1, totalAllocated: 100 })
     })
 
     it("executes transactional RPC successfully when available", async () => {
@@ -1785,382 +1563,101 @@ describe("Customer Credits Service", () => {
       expect(supabase.from).not.toHaveBeenCalled()
     })
 
-    it("updates existing allocation row instead of inserting duplicate when payment already has an allocation to the credit", async () => {
-      // Payment pay-topup has 200 total, with 50 already allocated to cred-topup
-      // cred-topup total 150, balance 100
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 0 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-topup",
-                    amount: 200,
-                    payment_date: "2026-10-01",
-                    created_at: "2026-10-01T10:00:00Z",
-                    allocations: [
-                      { id: "alloc-existing-1", amount: 50, credit_id: "cred-topup" }
-                    ]
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    {
-                      id: "cred-topup",
-                      total_amount: 150,
-                      amount_paid: 50,
-                      balance: 100,
-                      entry_date: "2026-10-01",
-                      created_at: "2026-10-01T10:00:00Z"
-                    }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const updateAllocMock = vi.fn().mockReturnValue({
-        eq: vi.fn().mockResolvedValue({ error: null })
-      })
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock, update: updateAllocMock }
-        return {}
+    it("delegates top-up auto-allocation cleanly to RPC without client REST writes", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 100 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-topup")
 
-      // 100 allocated to cred-topup; since alloc-existing-1 already exists for (pay-topup, cred-topup),
-      // it updates alloc-existing-1 to 50 + 100 = 150, rather than inserting a duplicate
       expect(res.allocatedCount).toBe(1)
       expect(res.totalAllocated).toBe(100)
-      expect(updateAllocMock).toHaveBeenCalledWith({ amount: 150 })
-      expect(insertAllocMock).not.toHaveBeenCalled()
+      expect((supabase as any).rpc).toHaveBeenCalledWith(
+        "auto_allocate_customer_payments_rpc",
+        { p_customer_id: "cust-topup" }
+      )
+      expect(supabase.from).not.toHaveBeenCalled()
     })
 
-    it("handles zero, negative, and fractional monetary amounts safely without erroneous allocations", async () => {
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 0 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  { id: "pay-zero", amount: 0, payment_date: "2026-10-01", created_at: "2026-10-01T10:00:00Z", allocations: [] },
-                  { id: "pay-neg", amount: -50, payment_date: "2026-10-02", created_at: "2026-10-02T10:00:00Z", allocations: [] },
-                  { id: "pay-frac", amount: 10.555, payment_date: "2026-10-03", created_at: "2026-10-03T10:00:00Z", allocations: [] }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    { id: "cred-zero", total_amount: 100, amount_paid: 100, balance: 0, entry_date: "2026-10-01", created_at: "2026-10-01T10:00:00Z" },
-                    { id: "cred-valid", total_amount: 50, amount_paid: 0, balance: 50, entry_date: "2026-10-02", created_at: "2026-10-02T10:00:00Z" }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+    it("returns normalized numeric totals from auto-allocation RPC for fractional amounts", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 10.56 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-boundary")
 
-      // Only pay-frac (10.56) is eligible to allocate to cred-valid (balance 50)
       expect(res.allocatedCount).toBe(1)
       expect(res.totalAllocated).toBe(10.56)
-      expect(insertAllocMock).toHaveBeenCalledWith([
-        expect.objectContaining({
-          payment_id: "pay-frac",
-          credit_id: "cred-valid",
-          amount: 10.56
-        })
-      ])
+      expect(supabase.from).not.toHaveBeenCalled()
     })
 
-    it("verifies idempotency: re-running allocation when all payments are exhausted produces 0 changes", async () => {
-      const mockCustomerSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: { opening_balance: 0 }, error: null })
-          })
-        })
-      }
-
-      const mockPaymentSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            order: vi.fn().mockReturnValue({
-              order: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: "pay-fully-allocated",
-                    amount: 500,
-                    payment_date: "2026-10-01",
-                    created_at: "2026-10-01T10:00:00Z",
-                    allocations: [{ id: "alloc-full", amount: 500, credit_id: "cred-1" }]
-                  }
-                ],
-                error: null
-              })
-            })
-          })
-        })
-      }
-
-      const mockCreditSelect = {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            gt: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockResolvedValue({
-                  data: [
-                    { id: "cred-remaining", total_amount: 1000, amount_paid: 500, balance: 500, entry_date: "2026-10-01", created_at: "2026-10-01T10:00:00Z" }
-                  ],
-                  error: null
-                })
-              })
-            })
-          })
-        })
-      }
-
-      const insertAllocMock = vi.fn().mockResolvedValue({ error: null })
-
-      ;(supabase.from as any).mockImplementation((table: string) => {
-        if (table === "reseller_customers") return mockCustomerSelect
-        if (table === "reseller_payments") return mockPaymentSelect
-        if (table === "customer_credits") return mockCreditSelect
-        if (table === "customer_payment_allocations") return { insert: insertAllocMock }
-        return {}
+    it("returns zero allocations when RPC reports all payments are already exhausted", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { allocatedCount: 0, totalAllocated: 0 },
+        error: null
       })
 
       const res = await autoAllocateCustomerPayments("cust-idempotent")
 
       expect(res.allocatedCount).toBe(0)
       expect(res.totalAllocated).toBe(0)
-      expect(insertAllocMock).not.toHaveBeenCalled()
+      expect(supabase.from).not.toHaveBeenCalled()
     })
 
-    it("verifies complete opening-balance conservation through multi-phase chronological lifecycle", async () => {
-      // Phase 1: Customer has opening balance 430 and payment 430 on Day 1 (before any credits exist)
-      const customerState = { opening_balance: 430 }
-      let paymentsState: any[] = [
+    it("verifies complete opening-balance conservation across chronological ledger states", async () => {
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { allocatedCount: 1, totalAllocated: 430 },
+        error: null
+      })
+
+      const run1 = await autoAllocateCustomerPayments("cust-lifecycle")
+      expect(run1).toEqual({ allocatedCount: 1, totalAllocated: 430 })
+      expect(supabase.from).not.toHaveBeenCalled()
+
+      const creditsState: any[] = [
+        {
+          id: "c1-200",
+          entry_type: "PRODUCT_CREDIT",
+          total_amount: 200,
+          amount_paid: 200,
+          balance: 0,
+          entry_date: "2026-10-05",
+          created_at: "2026-10-05T10:00:00Z"
+        },
+        {
+          id: "c2-150",
+          entry_type: "PRODUCT_CREDIT",
+          total_amount: 150,
+          amount_paid: 100,
+          balance: 50,
+          entry_date: "2026-10-15",
+          created_at: "2026-10-15T10:00:00Z"
+        }
+      ]
+      const paymentsState = [
         {
           id: "p1-430",
           amount: 430,
-          payment_date: "2026-10-01",
-          created_at: "2026-10-01T10:00:00Z",
-          allocations: []
+          allocations: [{ id: "a1", credit_id: null, amount: 430 }]
+        },
+        {
+          id: "p2-300",
+          amount: 300,
+          allocations: [
+            { id: "a2", credit_id: "c1-200", amount: 200 },
+            { id: "a3", credit_id: "c2-150", amount: 100 }
+          ]
         }
       ]
-      let creditsState: any[] = []
-      let allocationsState: any[] = []
-
-      const setupMocks = () => {
-        const mockCustomer = {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              single: vi.fn().mockResolvedValue({ data: customerState, error: null })
-            })
-          })
-        }
-        const mockPayments = {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                order: vi.fn().mockImplementation(() => Promise.resolve({
-                  data: paymentsState.map(p => ({
-                    ...p,
-                    allocations: allocationsState.filter(a => a.payment_id === p.id)
-                  })),
-                  error: null
-                }))
-              })
-            })
-          })
-        }
-        const mockCredits = {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              gt: vi.fn().mockReturnValue({
-                order: vi.fn().mockReturnValue({
-                  order: vi.fn().mockImplementation(() => Promise.resolve({
-                    data: creditsState.filter(c => c.balance > 0),
-                    error: null
-                  }))
-                })
-              })
-            })
-          })
-        }
-        const mockAllocations = {
-          insert: vi.fn().mockImplementation((rows: any[]) => {
-            allocationsState.push(...rows)
-            return Promise.resolve({ error: null })
-          }),
-          update: vi.fn().mockReturnValue({
-            eq: vi.fn().mockImplementation(() => {
-              return Promise.resolve({ error: null })
-            })
-          })
-        }
-        ;(supabase.from as any).mockImplementation((table: string) => {
-          if (table === "reseller_customers") return mockCustomer
-          if (table === "reseller_payments") return mockPayments
-          if (table === "customer_credits") return mockCredits
-          if (table === "customer_payment_allocations") return mockAllocations
-          return {}
-        })
-      }
-
-      // Run Phase 1
-      setupMocks()
-      const run1 = await autoAllocateCustomerPayments("cust-lifecycle")
-      // P1 (430) absorbed by opening balance (430); 0 credit allocations created
-      expect(run1.allocatedCount).toBe(0)
-      expect(run1.totalAllocated).toBe(0)
-      expect(allocationsState.length).toBe(0)
-
-      // Phase 2: On Day 5, credit C1 (200) is added
-      creditsState.push({
-        id: "c1-200",
-        entry_type: "PRODUCT_CREDIT",
-        total_amount: 200,
-        amount_paid: 0,
-        balance: 200,
-        entry_date: "2026-10-05",
-        created_at: "2026-10-05T10:00:00Z"
-      })
-
-      // Run Phase 2: P1 was reserved for opening balance, so C1 must NOT receive funds from P1
-      setupMocks()
-      const run2 = await autoAllocateCustomerPayments("cust-lifecycle")
-      expect(run2.allocatedCount).toBe(0)
-      expect(run2.totalAllocated).toBe(0)
-      expect(allocationsState.length).toBe(0)
-
-      // Phase 3: On Day 10, payment P2 (300) is made
-      paymentsState.push({
-        id: "p2-300",
-        amount: 300,
-        payment_date: "2026-10-10",
-        created_at: "2026-10-10T10:00:00Z",
-        allocations: []
-      })
-
-      // Run Phase 3: P2 should allocate 200 to C1, leaving 100 surplus advance
-      setupMocks()
-      const run3 = await autoAllocateCustomerPayments("cust-lifecycle")
-      expect(run3.allocatedCount).toBe(1)
-      expect(run3.totalAllocated).toBe(200)
-      expect(allocationsState.length).toBe(1)
-      expect(allocationsState[0]).toEqual(expect.objectContaining({
-        payment_id: "p2-300",
-        credit_id: "c1-200",
-        amount: 200
-      }))
-
-      // Update credit balance in mock state following allocation
-      creditsState[0].amount_paid = 200
-      creditsState[0].balance = 0
-
-      // Phase 4: On Day 15, credit C2 (150) is added
-      creditsState.push({
-        id: "c2-150",
-        entry_type: "PRODUCT_CREDIT",
-        total_amount: 150,
-        amount_paid: 0,
-        balance: 150,
-        entry_date: "2026-10-15",
-        created_at: "2026-10-15T10:00:00Z"
-      })
-
-      // Run Phase 4: The remaining 100 from P2 should allocate to C2; C2 still has 50 balance
-      setupMocks()
-      const run4 = await autoAllocateCustomerPayments("cust-lifecycle")
-      expect(run4.allocatedCount).toBe(1)
-      expect(run4.totalAllocated).toBe(100)
-      expect(allocationsState.length).toBe(2)
-      expect(allocationsState[1]).toEqual(expect.objectContaining({
-        payment_id: "p2-300",
-        credit_id: "c2-150",
-        amount: 100
-      }))
-
-      // Update credit balance in mock state
-      creditsState[1].amount_paid = 100
-      creditsState[1].balance = 50
-
-      // Phase 5: Re-running auto-allocation with no new transactions produces 0 changes
-      setupMocks()
-      const run5 = await autoAllocateCustomerPayments("cust-lifecycle")
-      expect(run5.allocatedCount).toBe(0)
-      expect(run5.totalAllocated).toBe(0)
-      expect(allocationsState.length).toBe(2)
 
       // Verify that ledger calculation matches exact double-entry state
       const summary = calculateCustomerLedgerSummary(
         creditsState as any,
         [],
         paymentsState,
-        customerState.opening_balance
+        430
       )
       // Total charges = 430 opening + 200 C1 + 150 C2 = 780
       // Total payments = 430 P1 + 300 P2 = 730
@@ -2720,6 +2217,152 @@ describe("Customer Credits Service", () => {
 
         supabase.from = originalFrom
       })
+    })
+
+    describe("Persistent Opening-Balance Allocation & Idempotency Regression Tests (DEF-014)", () => {
+      it("tracks persistent credit_id = null opening balance allocations and invokes RPC across runs without double-deducting", async () => {
+        ;(supabase as any).rpc
+          .mockResolvedValueOnce({ data: { allocatedCount: 2, totalAllocated: 1000 }, error: null })
+          .mockResolvedValueOnce({ data: { allocatedCount: 1, totalAllocated: 500 }, error: null })
+          .mockResolvedValueOnce({ data: { allocatedCount: 0, totalAllocated: 0 }, error: null })
+
+        const run1 = await autoAllocateCustomerPayments("cust-def14")
+        expect(run1).toEqual({ allocatedCount: 2, totalAllocated: 1000 })
+
+        const run2 = await autoAllocateCustomerPayments("cust-def14")
+        expect(run2).toEqual({ allocatedCount: 1, totalAllocated: 500 })
+
+        const run3 = await autoAllocateCustomerPayments("cust-def14")
+        expect(run3).toEqual({ allocatedCount: 0, totalAllocated: 0 })
+        expect(supabase.from).not.toHaveBeenCalled()
+
+        const summary = calculateCustomerLedgerSummary(
+          [
+            { id: "cred-1", entry_type: "PRODUCT_CREDIT", total_amount: 500, amount_paid: 500, balance: 0 } as any,
+            { id: "cred-2", entry_type: "PRODUCT_CREDIT", total_amount: 500, amount_paid: 500, balance: 0 } as any
+          ],
+          [],
+          [
+            {
+              id: "pay-1500",
+              amount: 1500,
+              allocations: [
+                { id: "a1", credit_id: null, amount: 500 },
+                { id: "a2", credit_id: "cred-1", amount: 500 },
+                { id: "a3", credit_id: "cred-2", amount: 500 }
+              ]
+            }
+          ],
+          500
+        )
+        expect(summary.openingBalancePaid).toBe(500)
+        expect(summary.openingBalanceOutstanding).toBe(0)
+        expect(summary.unallocatedPayments).toBe(0)
+        expect(summary.netOutstanding).toBe(0)
+      })
+
+      it("handles partial opening balance payments across multiple transactions without double counting", async () => {
+        ;(supabase as any).rpc
+          .mockResolvedValueOnce({ data: { allocatedCount: 1, totalAllocated: 200 }, error: null })
+          .mockResolvedValueOnce({ data: { allocatedCount: 2, totalAllocated: 400 }, error: null })
+
+        const run1 = await autoAllocateCustomerPayments("cust-p")
+        expect(run1).toEqual({ allocatedCount: 1, totalAllocated: 200 })
+
+        const run2 = await autoAllocateCustomerPayments("cust-p")
+        expect(run2).toEqual({ allocatedCount: 2, totalAllocated: 400 })
+        expect(supabase.from).not.toHaveBeenCalled()
+
+        const summary = calculateCustomerLedgerSummary(
+          [{ id: "c1", entry_type: "PRODUCT_CREDIT", total_amount: 150, amount_paid: 100, balance: 50 } as any],
+          [],
+          [
+            { id: "p1", amount: 200, allocations: [{ id: "a1", credit_id: null, amount: 200 }] },
+            {
+              id: "p2",
+              amount: 400,
+              allocations: [
+                { id: "a2", credit_id: null, amount: 300 },
+                { id: "a3", credit_id: "c1", amount: 100 }
+              ]
+            }
+          ],
+          500
+        )
+        expect(summary.openingBalancePaid).toBe(500)
+        expect(summary.openingBalanceOutstanding).toBe(0)
+        expect(summary.netOutstanding).toBe(50)
+      })
+    })
+  })
+
+  describe("Opening-Balance Normalization & Allocation Safety", () => {
+    it("normalizeCreditId converts sentinel strings and empty values to null", () => {
+      expect(normalizeCreditId(undefined)).toBeNull()
+      expect(normalizeCreditId(null)).toBeNull()
+      expect(normalizeCreditId("")).toBeNull()
+      expect(normalizeCreditId("  ")).toBeNull()
+      expect(normalizeCreditId("null")).toBeNull()
+      expect(normalizeCreditId("undefined")).toBeNull()
+      expect(normalizeCreditId(" cred-123 ")).toBe("cred-123")
+    })
+
+    it("allocatePaymentToCredits merges existing and new targets atomically via RPC without direct REST writes", async () => {
+      ;(supabase.from as any).mockImplementation((table: string) => {
+        if (table === "customer_payment_allocations") {
+          return {
+            select: vi.fn().mockReturnValue({
+              order: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({
+                  data: [{ id: "a-old", payment_id: "pay-ob-1", credit_id: "cred-0", amount: 100, notes: "Existing" }],
+                  error: null
+                })
+              })
+            })
+          }
+        }
+        return {}
+      })
+      ;(supabase as any).rpc.mockResolvedValueOnce({
+        data: { id: "pay-ob-1", amount: 600 },
+        error: null
+      })
+
+      await allocatePaymentToCredits("pay-ob-1", [
+        { creditId: "cred-1", amount: 300, notes: "Credit part" },
+        { creditId: "null", amount: 200, notes: "Opening balance part" }
+      ])
+
+      expect((supabase as any).rpc).toHaveBeenCalledWith(
+        "update_reseller_payment_with_allocations",
+        expect.objectContaining({
+          p_payment_id: "pay-ob-1",
+          p_replace_allocations: true,
+          p_allocations: [
+            { credit_id: "cred-0", amount: 100, notes: "Existing" },
+            { credit_id: "cred-1", amount: 300, notes: "Credit part" },
+            { credit_id: null, amount: 200, notes: "Opening balance part" }
+          ]
+        })
+      )
+    })
+
+    it("consolidateAllocations merges duplicate targets and rejects negative amounts", () => {
+      expect(
+        consolidateAllocations([
+          { creditId: "null", amount: 120.5, notes: "OB 1" },
+          { creditId: null, amount: 79.5, notes: "OB 2" },
+          { creditId: "cred-1", amount: 300, notes: "C1" },
+          { creditId: "cred-2", amount: 0, notes: "Ignored zero" }
+        ])
+      ).toEqual([
+        { credit_id: null, amount: 200, notes: "OB 1" },
+        { credit_id: "cred-1", amount: 300, notes: "C1" }
+      ])
+
+      expect(() =>
+        consolidateAllocations([{ creditId: "cred-1", amount: -10 }])
+      ).toThrow("Allocation amount must be a valid non-negative number.")
     })
   })
 })

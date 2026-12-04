@@ -620,7 +620,7 @@ describe("Forensic Audit Regression Test Suite — Phase 2", () => {
         expect(fromSpy).not.toHaveBeenCalledWith("reseller_payments")
       })
 
-      it("fails clearly with migration instructions when RPC is genuinely missing on database", async () => {
+      it("propagates error cleanly when RPC is missing without attempting weaker fallback", async () => {
         // Mock PostgREST PGRST202 missing function error
         ;(supabase.rpc as any).mockResolvedValue({
           data: null,
@@ -636,7 +636,7 @@ describe("Forensic Audit Regression Test Suite — Phase 2", () => {
             totalAmount: 500,
             paymentDate: "2026-10-19"
           })
-        ).rejects.toThrow("Transactional payment RPC 'record_customer_payment_with_allocations' is not available on database")
+        ).rejects.toThrow("Could not find the function public.record_customer_payment_with_allocations")
       })
 
       it("successfully returns payment and allocation metadata when RPC executes cleanly", async () => {

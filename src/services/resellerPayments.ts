@@ -1,8 +1,10 @@
 import { supabase } from "@/lib/supabase"
+import { consolidateAllocations } from "./customerCredits"
 import type { ResellerCustomer } from "./resellers"
 
 export interface ResellerPayment {
   id: string
+  workspace_id?: string | null
   customer_id: string
   payment_date: string
   amount: number
@@ -14,7 +16,7 @@ export interface ResellerPayment {
   allocations?: Array<{
     id: string
     payment_id: string
-    credit_id: string
+    credit_id: string | null
     amount: number
     notes: string | null
     credit?: {
@@ -27,8 +29,8 @@ export interface ResellerPayment {
   }>
 }
 
-export const getResellerPayments = async (): Promise<ResellerPayment[]> => {
-  const { data, error } = await supabase
+export const getResellerPayments = async (workspaceId?: string | null): Promise<ResellerPayment[]> => {
+  let query = supabase
     .from("reseller_payments")
     .select(`
       *,
@@ -44,12 +46,20 @@ export const getResellerPayments = async (): Promise<ResellerPayment[]> => {
     `)
     .order("payment_date", { ascending: false })
 
+  if (workspaceId) {
+    query = query.eq("workspace_id", workspaceId)
+  }
+
+  const { data, error } = await query
   if (error) throw new Error(error.message)
   return data || []
 }
 
-export const getResellerPaymentsByCustomer = async (customerId: string): Promise<ResellerPayment[]> => {
-  const { data, error } = await supabase
+export const getResellerPaymentsByCustomer = async (
+  customerId: string,
+  workspaceId?: string | null
+): Promise<ResellerPayment[]> => {
+  let query = supabase
     .from("reseller_payments")
     .select(`
       *,
@@ -66,6 +76,11 @@ export const getResellerPaymentsByCustomer = async (customerId: string): Promise
     .eq("customer_id", customerId)
     .order("payment_date", { ascending: false })
 
+  if (workspaceId) {
+    query = query.eq("workspace_id", workspaceId)
+  }
+
+  const { data, error } = await query
   if (error) throw new Error(error.message)
   return data || []
 }
@@ -84,54 +99,70 @@ export const createResellerPayment = async (payment: Omit<ResellerPayment, "id" 
 export const updateResellerPayment = async (
   id: string,
   payment: Partial<Omit<ResellerPayment, "id" | "created_at" | "customer" | "allocations">>,
-  allocations?: Array<{ creditId: string; amount: number; notes?: string }>
+  allocations?: Array<{ creditId?: string | null; amount: number; notes?: string }>
 ): Promise<ResellerPayment> => {
-  const { data, error } = await supabase
-    .from("reseller_payments")
-    .update(payment)
-    .eq("id", id)
-    .select()
-    .single()
+  if (!id) throw new Error("Payment ID is required.")
 
-  if (error) throw new Error(error.message)
-
-  if (allocations !== undefined) {
-    // Delete existing allocations for this payment
-    const { error: delError } = await supabase
-      .from("customer_payment_allocations")
-      .delete()
-      .eq("payment_id", id)
-
-    if (delError) throw new Error(delError.message)
-
-    // Insert new valid allocations
-    const validAllocations = allocations
-      .filter(a => Number(a.amount) > 0)
-      .map(a => ({
-        payment_id: id,
-        credit_id: a.creditId,
-        amount: Number(a.amount),
-        notes: a.notes?.trim() || null
-      }))
-
-    if (validAllocations.length > 0) {
-      const { error: insError } = await supabase
-        .from("customer_payment_allocations")
-        .insert(validAllocations)
-
-      if (insError) throw new Error(insError.message)
+  if (payment.amount !== undefined) {
+    const parsedAmount = Number(payment.amount)
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      throw new Error("Settlement amount must be greater than zero.")
     }
   }
 
-  return data
+  let normalizedAllocations: Array<{ credit_id: string | null; amount: number; notes: string | null }> = []
+  if (allocations !== undefined) {
+    const consolidated = consolidateAllocations(allocations)
+    if (payment.amount !== undefined) {
+      const totalAllocated = consolidated.reduce((sum, a) => sum + a.amount, 0)
+      if (totalAllocated > Number(payment.amount) + 0.01) {
+        throw new Error("Total allocated amount exceeds settlement amount.")
+      }
+    }
+    normalizedAllocations = consolidated.map(a => ({
+      credit_id: a.credit_id,
+      amount: a.amount,
+      notes: a.notes
+    }))
+  }
+
+  const trimmedReference = typeof payment.reference === "string" ? payment.reference.trim() : null
+  const trimmedNotes = typeof payment.notes === "string" ? payment.notes.trim() : null
+
+  const { data, error } = await (supabase as any).rpc(
+    "update_reseller_payment_with_allocations",
+    {
+      p_payment_id: id,
+      p_amount: payment.amount !== undefined ? Number(payment.amount) : null,
+      p_payment_date: payment.payment_date ?? null,
+      p_payment_method: payment.payment_method ?? null,
+      p_reference: trimmedReference || null,
+      p_notes: trimmedNotes || null,
+      p_clear_reference: payment.reference !== undefined && !trimmedReference,
+      p_clear_notes: payment.notes !== undefined && !trimmedNotes,
+      p_replace_allocations: allocations !== undefined,
+      p_allocations: normalizedAllocations
+    }
+  )
+
+  if (error) {
+    throw new Error(error.message || "Failed to update settlement record.")
+  }
+
+  if (!data) {
+    throw new Error("Settlement update RPC returned no payment record.")
+  }
+
+  return data as ResellerPayment
 }
 
 export const deleteResellerPayment = async (id: string): Promise<void> => {
-  // Database CASCADE handles deleting allocations, which triggers balance recalculations
-  const { error } = await supabase
-    .from("reseller_payments")
-    .delete()
-    .eq("id", id)
+  if (!id) throw new Error("Payment ID is required.")
 
-  if (error) throw new Error(error.message)
+  const { error } = await (supabase as any).rpc(
+    "delete_reseller_payment_safe",
+    { p_payment_id: id }
+  )
+
+  if (error) throw new Error(error.message || "Failed to delete settlement record.")
 }

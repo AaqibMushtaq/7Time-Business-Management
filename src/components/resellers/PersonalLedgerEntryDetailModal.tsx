@@ -797,28 +797,35 @@ export default function PersonalLedgerEntryDetailModal({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {allocs.map((alloc: any) => (
-                          <tr key={alloc.id} className="hover:bg-slate-50/50">
-                            <td className="py-2.5 px-3 font-semibold text-[#172B4D]">
-                              {alloc.credit?.product_name || alloc.credit?.description || "Ledger Entry"}
-                            </td>
-                            <td className="py-2.5 px-3 text-[#52627A]">
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200">
-                                {alloc.credit?.entry_type === "PRODUCT_CREDIT"
-                                  ? "Expense on Behalf"
-                                  : alloc.credit?.entry_type === "CASH_LOAN"
-                                  ? "Qard Hasan"
-                                  : "Other"}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-mono text-[#52627A]">
-                              {formatMoney(alloc.credit?.total_amount)}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-mono font-bold text-[#087443]">
-                              {formatMoney(alloc.amount)}
-                            </td>
-                          </tr>
-                        ))}
+                        {allocs.map((alloc: any) => {
+                          const isOpeningBalance = !alloc.credit_id
+                          return (
+                            <tr key={alloc.id} className="hover:bg-slate-50/50">
+                              <td className="py-2.5 px-3 font-semibold text-[#172B4D]">
+                                {isOpeningBalance
+                                  ? "Opening Balance"
+                                  : alloc.credit?.product_name || alloc.credit?.description || "Ledger Entry"}
+                              </td>
+                              <td className="py-2.5 px-3 text-[#52627A]">
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200">
+                                  {isOpeningBalance
+                                    ? "Opening Balance"
+                                    : alloc.credit?.entry_type === "PRODUCT_CREDIT"
+                                    ? "Expense on Behalf"
+                                    : alloc.credit?.entry_type === "CASH_LOAN"
+                                    ? "Qard Hasan"
+                                    : "Other"}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono text-[#52627A]">
+                                {isOpeningBalance ? "—" : formatMoney(alloc.credit?.total_amount)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono font-bold text-[#087443]">
+                                {formatMoney(alloc.amount)}
+                              </td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
