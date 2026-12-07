@@ -120,6 +120,13 @@ export type HawlStatus =
   | "HAWL_COMPLETED_EXEMPT"    // Anniversary reached but wealth < Nisab -> No Zakat due
   | "ZERO_RESET"               // Wealth completely depleted to 0 mid-year -> Hawl terminated
 
+export interface MetalPurityRates {
+  rate24k: number
+  rate22k?: number | null
+  rate18k?: number | null
+  rate14k?: number | null
+}
+
 export type RateSourceStatus = "LIVE" | "STALE" | "MANUAL" | "UNAVAILABLE"
 
 export interface ZakatEvaluationOptions {
@@ -129,6 +136,8 @@ export interface ZakatEvaluationOptions {
   silverRateStatus: RateSourceStatus
   goldRateInrPerGram?: number | null
   goldRateStatus?: RateSourceStatus
+  goldPurityRates?: MetalPurityRates | null
+  silverPurityRates?: MetalPurityRates | null
   historicalRateResolver?: (date: string) => number | null
   config?: Partial<HanafiZakatConfig>
   valuationSourceDescription?: string
@@ -193,6 +202,105 @@ export function normalizePreciousMetalWeight(grossWeightGrams: number, carat = 2
   const absWeight = Math.abs(grossWeightGrams)
   const normalized = (absWeight * carat) / 24
   return sign * (Math.round(normalized * 10000) / 10000)
+}
+
+export const METAL_PURITY_CODE_CARAT_MAP: Record<string, number> = {
+  "999": 24,
+  "995": 23.9,
+  "916": 22,
+  "750": 18,
+  "585": 14,
+  "925": 22.2,
+  "800": 19.2,
+}
+
+/**
+ * Converts a bullion/jeweller quote for a given hallmark code (e.g. 916 = 22K)
+ * into an equivalent pure 24K (999) per-gram rate for normalized calculations.
+ */
+export function normalizeBuyBackRateTo24k(ratePerGram: number, purityCode: string): number {
+  if (typeof ratePerGram !== "number" || !Number.isFinite(ratePerGram) || ratePerGram <= 0) {
+    throw new RangeError(`Invalid metal rate '${ratePerGram}'. Must be positive finite.`)
+  }
+  const carat = METAL_PURITY_CODE_CARAT_MAP[purityCode] ?? 24
+  if (carat >= 24) return roundCurrency(ratePerGram)
+  return roundCurrency((ratePerGram * 24) / carat)
+}
+
+/**
+ * Resolves the applicable per-gram INR market/resale rate for a specific precious metal & carat.
+ * Uses explicit purity rate overrides (e.g., IBJA 916/750 or local 22K buy-back) when supplied,
+ * otherwise scales the 24K (999) rate proportionally by (purityCarat / 24).
+ */
+export function getApplicableMetalRatePerGram(
+  metal: "GOLD" | "SILVER",
+  purityCarat = 24,
+  rates?: AssetBalanceRates | null
+): number | null {
+  if (typeof purityCarat !== "number" || !Number.isFinite(purityCarat) || purityCarat < 1 || purityCarat > 24) {
+    throw new RangeError(`Invalid purity carat '${purityCarat}'. Must be between 1 and 24.`)
+  }
+
+  if (!rates) return null
+
+  const puritySchedule = metal === "GOLD" ? rates.goldPurityRates : rates.silverPurityRates
+  const rawBaseRate = metal === "GOLD" ? rates.goldRateInrPerGram : rates.silverRateInrPerGram
+  const base24k =
+    puritySchedule && typeof puritySchedule.rate24k === "number" && Number.isFinite(puritySchedule.rate24k) && puritySchedule.rate24k > 0
+      ? puritySchedule.rate24k
+      : typeof rawBaseRate === "number" && Number.isFinite(rawBaseRate) && rawBaseRate > 0
+      ? rawBaseRate
+      : null
+
+  if (base24k === null) return null
+
+  if (puritySchedule) {
+    if (Math.abs(purityCarat - 24) < 0.01) {
+      return roundCurrency(base24k)
+    }
+    if (Math.abs(purityCarat - 22) < 0.01 && typeof puritySchedule.rate22k === "number" && puritySchedule.rate22k > 0) {
+      return roundCurrency(puritySchedule.rate22k)
+    }
+    if (Math.abs(purityCarat - 18) < 0.01 && typeof puritySchedule.rate18k === "number" && puritySchedule.rate18k > 0) {
+      return roundCurrency(puritySchedule.rate18k)
+    }
+    if (Math.abs(purityCarat - 14) < 0.01 && typeof puritySchedule.rate14k === "number" && puritySchedule.rate14k > 0) {
+      return roundCurrency(puritySchedule.rate14k)
+    }
+  }
+
+  return roundCurrency((base24k * purityCarat) / 24)
+}
+
+/**
+ * Calculates the live/derived current valuation (in INR) for any ledger entry.
+ * Gold & silver entries with recorded gram weight always derive from weight × current applicable rate;
+ * all other wealth/debt categories use their monetary ledger value.
+ */
+export function getEntryCurrentValuation(
+  entry: Pick<WealthEntry, "category" | "entryType" | "amountInr" | "quantity" | "purityCarat">,
+  rates?: AssetBalanceRates | null
+): { currentValueInr: number; appliedRatePerGram: number | null; isMarketValued: boolean } {
+  const isMetal = entry.category === "GOLD" || entry.category === "SILVER"
+  const qty = entry.quantity
+  if (isMetal && typeof qty === "number" && Number.isFinite(qty) && qty !== 0) {
+    const carat = typeof entry.purityCarat === "number" && entry.purityCarat >= 1 && entry.purityCarat <= 24 ? entry.purityCarat : 24
+    const applicableRate = getApplicableMetalRatePerGram(entry.category as "GOLD" | "SILVER", carat, rates)
+    if (applicableRate !== null && applicableRate > 0) {
+      const sign = entry.entryType === "EXPENSE" ? -1 : qty < 0 ? -1 : 1
+      return {
+        currentValueInr: roundCurrency(sign * Math.abs(qty) * applicableRate),
+        appliedRatePerGram: applicableRate,
+        isMarketValued: true,
+      }
+    }
+  }
+
+  return {
+    currentValueInr: roundCurrency(entry.amountInr),
+    appliedRatePerGram: null,
+    isMarketValued: false,
+  }
 }
 
 /**
@@ -302,6 +410,8 @@ export function createPairedConversionEntries(params: {
 export interface AssetBalanceRates {
   goldRateInrPerGram?: number | null
   silverRateInrPerGram?: number | null
+  goldPurityRates?: MetalPurityRates | null
+  silverPurityRates?: MetalPurityRates | null
 }
 
 /**
@@ -330,6 +440,8 @@ export function calculateAssetBalances(
   let cashAndBank = 0
   let goldValuationHistorical = 0
   let silverValuationHistorical = 0
+  let goldValuationByPurity = 0
+  let silverValuationByPurity = 0
   let totalPureGoldGrams = 0
   let totalPureSilverGrams = 0
   let hasGoldQuantityEntries = false
@@ -373,21 +485,31 @@ export function calculateAssetBalances(
         if (entry.quantity !== undefined && entry.quantity !== 0) {
           hasGoldQuantityEntries = true
         }
+        const entryGoldRate = qty !== 0 ? getApplicableMetalRatePerGram("GOLD", carat, rates) : null
         if (entry.entryType === "ACQUIRED" || entry.entryType === "VALUATION_ADJUSTMENT" || entry.entryType === "CORRECTION") {
           goldValuationHistorical += amt
           if (qty !== 0) {
             totalPureGoldGrams += normalizePreciousMetalWeight(qty, carat)
+            if (entryGoldRate !== null) {
+              goldValuationByPurity += qty * entryGoldRate
+            }
           }
         } else if (entry.entryType === "EXPENSE") {
           goldValuationHistorical -= amt
           if (qty !== 0) {
             totalPureGoldGrams -= normalizePreciousMetalWeight(Math.abs(qty), carat)
+            if (entryGoldRate !== null) {
+              goldValuationByPurity -= Math.abs(qty) * entryGoldRate
+            }
           }
         } else if (entry.entryType === "CONVERSION") {
           goldValuationHistorical += amt
           if (qty !== 0) {
             // qty is positive for acquisition, negative for disposal
             totalPureGoldGrams += normalizePreciousMetalWeight(qty, carat)
+            if (entryGoldRate !== null) {
+              goldValuationByPurity += qty * entryGoldRate
+            }
           }
         }
         break
@@ -397,20 +519,30 @@ export function calculateAssetBalances(
         if (entry.quantity !== undefined && entry.quantity !== 0) {
           hasSilverQuantityEntries = true
         }
+        const entrySilverRate = qty !== 0 ? getApplicableMetalRatePerGram("SILVER", carat, rates) : null
         if (entry.entryType === "ACQUIRED" || entry.entryType === "VALUATION_ADJUSTMENT" || entry.entryType === "CORRECTION") {
           silverValuationHistorical += amt
           if (qty !== 0) {
             totalPureSilverGrams += normalizePreciousMetalWeight(qty, carat)
+            if (entrySilverRate !== null) {
+              silverValuationByPurity += qty * entrySilverRate
+            }
           }
         } else if (entry.entryType === "EXPENSE") {
           silverValuationHistorical -= amt
           if (qty !== 0) {
             totalPureSilverGrams -= normalizePreciousMetalWeight(Math.abs(qty), carat)
+            if (entrySilverRate !== null) {
+              silverValuationByPurity -= Math.abs(qty) * entrySilverRate
+            }
           }
         } else if (entry.entryType === "CONVERSION") {
           silverValuationHistorical += amt
           if (qty !== 0) {
             totalPureSilverGrams += normalizePreciousMetalWeight(qty, carat)
+            if (entrySilverRate !== null) {
+              silverValuationByPurity += qty * entrySilverRate
+            }
           }
         }
         break
@@ -503,18 +635,40 @@ export function calculateAssetBalances(
   // Precious metal revaluation:
   // If user tracked physical metal quantity and now holds 0 grams (full liquidation),
   // residual historical book differences must NOT be retained as phantom metal value.
+  // When explicit purity-specific rates (e.g. IBJA 916/750 or local 22K buy-back) are provided,
+  // aggregate purity-matched lot valuations so line items sum identically to the category total.
+  const hasExplicitGoldPurityRates = Boolean(
+    rates?.goldPurityRates &&
+      ((typeof rates.goldPurityRates.rate22k === "number" && rates.goldPurityRates.rate22k > 0) ||
+        (typeof rates.goldPurityRates.rate18k === "number" && rates.goldPurityRates.rate18k > 0) ||
+        (typeof rates.goldPurityRates.rate14k === "number" && rates.goldPurityRates.rate14k > 0))
+  )
   let finalGoldValuation = roundCurrency(Math.max(0, goldValuationHistorical))
   if (hasGoldQuantityEntries && safeGoldGrams === 0) {
     finalGoldValuation = 0
-  } else if (rates?.goldRateInrPerGram && rates.goldRateInrPerGram > 0 && safeGoldGrams > 0) {
-    finalGoldValuation = roundCurrency(safeGoldGrams * rates.goldRateInrPerGram)
+  } else if (safeGoldGrams > 0) {
+    if (hasExplicitGoldPurityRates) {
+      finalGoldValuation = roundCurrency(Math.max(0, goldValuationByPurity))
+    } else if (rates?.goldRateInrPerGram && rates.goldRateInrPerGram > 0) {
+      finalGoldValuation = roundCurrency(safeGoldGrams * rates.goldRateInrPerGram)
+    }
   }
 
+  const hasExplicitSilverPurityRates = Boolean(
+    rates?.silverPurityRates &&
+      ((typeof rates.silverPurityRates.rate22k === "number" && rates.silverPurityRates.rate22k > 0) ||
+        (typeof rates.silverPurityRates.rate18k === "number" && rates.silverPurityRates.rate18k > 0) ||
+        (typeof rates.silverPurityRates.rate14k === "number" && rates.silverPurityRates.rate14k > 0))
+  )
   let finalSilverValuation = roundCurrency(Math.max(0, silverValuationHistorical))
   if (hasSilverQuantityEntries && safeSilverGrams === 0) {
     finalSilverValuation = 0
-  } else if (rates?.silverRateInrPerGram && rates.silverRateInrPerGram > 0 && safeSilverGrams > 0) {
-    finalSilverValuation = roundCurrency(safeSilverGrams * rates.silverRateInrPerGram)
+  } else if (safeSilverGrams > 0) {
+    if (hasExplicitSilverPurityRates) {
+      finalSilverValuation = roundCurrency(Math.max(0, silverValuationByPurity))
+    } else if (rates?.silverRateInrPerGram && rates.silverRateInrPerGram > 0) {
+      finalSilverValuation = roundCurrency(safeSilverGrams * rates.silverRateInrPerGram)
+    }
   }
 
   const safeCash = roundCurrency(Math.max(0, cashAndBank))
@@ -692,6 +846,8 @@ export function evaluateHanafiZakat(options: ZakatEvaluationOptions): ZakatEvalu
     silverRateStatus,
     goldRateInrPerGram,
     goldRateStatus,
+    goldPurityRates,
+    silverPurityRates,
     historicalRateResolver,
     config: userConfig,
   } = options
@@ -709,6 +865,8 @@ export function evaluateHanafiZakat(options: ZakatEvaluationOptions): ZakatEvalu
   const balances = calculateAssetBalances(entries, evaluationDate, {
     goldRateInrPerGram,
     silverRateInrPerGram,
+    goldPurityRates,
+    silverPurityRates,
   })
 
   // 2. Resolve Applicable Nisab Rate and Grams based on selected standard

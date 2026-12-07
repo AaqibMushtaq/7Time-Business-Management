@@ -1,64 +1,121 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { saveManualIbjaRates } from "@/services/zakatService"
+import {
+  applyManualMetalRates,
+  getManualMetalRateOverride,
+} from "@/services/zakatService"
+import type { ActiveMetalValuationRates } from "@/types/zakat"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { X, Loader2, CheckCircle2, AlertCircle, ExternalLink, ShieldCheck } from "lucide-react"
+import {
+  X,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  ExternalLink,
+  ShieldCheck,
+} from "lucide-react"
 
 interface ManualIbjaModalProps {
   isOpen: boolean
   onClose: () => void
+  activeRates?: ActiveMetalValuationRates | null
+  onSuccess?: () => void
 }
 
-export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
+export function ManualIbjaModal(props: ManualIbjaModalProps) {
+  if (!props.isOpen) return null
+  return <ManualIbjaModalContent {...props} />
+}
+
+function ManualIbjaModalContent({
+  onClose,
+  activeRates = null,
+  onSuccess,
+}: Omit<ManualIbjaModalProps, "isOpen">) {
   const queryClient = useQueryClient()
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0])
+  const existingManual = getManualMetalRateOverride()
+
+  const initGold24k = existingManual?.gold999 ?? activeRates?.gold24k ?? 14005.4
+  const initGold22k =
+    existingManual?.gold916 ?? activeRates?.gold22k ?? Math.round(initGold24k * (22 / 24) * 100) / 100
+  const initGold18k =
+    existingManual?.gold750 ?? activeRates?.gold18k ?? Math.round(initGold24k * (18 / 24) * 100) / 100
+  const initSilver = existingManual?.silver999 ?? activeRates?.silver999 ?? 181.34
+
+  const [inputMode, setInputMode] = useState<"PER_GRAM" | "IBJA_BOARD">("PER_GRAM")
+  const [date, setDate] = useState(
+    () => existingManual?.effectiveDate || new Date().toISOString().split("T")[0]
+  )
   const [session, setSession] = useState<"AM" | "PM">("PM")
-  const [gold999Per10g, setGold999Per10g] = useState("140054")
-  const [gold916Per10g, setGold916Per10g] = useState("128289")
-  const [gold750Per10g, setGold750Per10g] = useState("105041")
-  const [silver999PerKg, setSilver999PerKg] = useState("181344")
-  const [verifiedBy, setVerifiedBy] = useState("User Manual Verification")
-  const [notes, setNotes] = useState("Verified against official ibjarates.com published board")
+  const [gold24kInput, setGold24kInput] = useState(() => String(initGold24k))
+  const [gold22kInput, setGold22kInput] = useState(() => String(initGold22k))
+  const [gold18kInput, setGold18kInput] = useState(() => String(initGold18k))
+  const [silver999Input, setSilver999Input] = useState(() => String(initSilver))
+  const [verifiedBy, setVerifiedBy] = useState(
+    () => existingManual?.enteredBy || "User Manual Verification"
+  )
+  const [notes, setNotes] = useState(
+    () => existingManual?.notes || "Manual INR/gram override verified against current market rates"
+  )
   const [error, setError] = useState<string | null>(null)
 
-  // Derived per-gram calculations for preview
-  const gold999PerGram = gold999Per10g ? (parseFloat(gold999Per10g) / 10).toFixed(2) : "0.00"
-  const gold916PerGram = gold916Per10g ? (parseFloat(gold916Per10g) / 10).toFixed(2) : "0.00"
-  const gold750PerGram = gold750Per10g ? (parseFloat(gold750Per10g) / 10).toFixed(2) : "0.00"
-  const silver999PerGram = silver999PerKg ? (parseFloat(silver999PerKg) / 1000).toFixed(2) : "0.00"
+  const handleModeSwitch = (nextMode: "PER_GRAM" | "IBJA_BOARD") => {
+    if (nextMode === inputMode) return
+    const g24 = parseFloat(gold24kInput) || 0
+    const g22 = parseFloat(gold22kInput) || 0
+    const g18 = parseFloat(gold18kInput) || 0
+    const s999 = parseFloat(silver999Input) || 0
+
+    if (nextMode === "IBJA_BOARD") {
+      setGold24kInput(String(Math.round(g24 * 10 * 100) / 100))
+      setGold22kInput(String(Math.round(g22 * 10 * 100) / 100))
+      setGold18kInput(String(Math.round(g18 * 10 * 100) / 100))
+      setSilver999Input(String(Math.round(s999 * 1000 * 100) / 100))
+    } else {
+      setGold24kInput(String(Math.round((g24 / 10) * 100) / 100))
+      setGold22kInput(String(Math.round((g22 / 10) * 100) / 100))
+      setGold18kInput(String(Math.round((g18 / 10) * 100) / 100))
+      setSilver999Input(String(Math.round((s999 / 1000) * 100) / 100))
+    }
+    setInputMode(nextMode)
+  }
+
+  const goldDivisor = inputMode === "IBJA_BOARD" ? 10 : 1
+  const silverDivisor = inputMode === "IBJA_BOARD" ? 1000 : 1
+
+  const gold999PerGram = gold24kInput ? (parseFloat(gold24kInput) / goldDivisor) || 0 : 0
+  const gold916PerGram = gold22kInput ? (parseFloat(gold22kInput) / goldDivisor) || 0 : 0
+  const gold750PerGram = gold18kInput ? (parseFloat(gold18kInput) / goldDivisor) || 0 : 0
+  const silver999PerGram = silver999Input ? (parseFloat(silver999Input) / silverDivisor) || 0 : 0
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const g999 = parseFloat(gold999Per10g) / 10
-      const s999 = parseFloat(silver999PerKg) / 1000
-      const g916 = gold916Per10g ? parseFloat(gold916Per10g) / 10 : undefined
-      const g750 = gold750Per10g ? parseFloat(gold750Per10g) / 10 : undefined
-
-      if (isNaN(g999) || g999 <= 0) {
-        throw new Error("Please enter a valid positive rate for Gold 999.")
+      if (!Number.isFinite(gold999PerGram) || gold999PerGram <= 0) {
+        throw new Error("Please enter a valid positive rate for Gold 24K (999).")
       }
-      if (isNaN(s999) || s999 <= 0) {
-        throw new Error("Please enter a valid positive rate for Silver 999.")
+      if (!Number.isFinite(silver999PerGram) || silver999PerGram <= 0) {
+        throw new Error("Please enter a valid positive rate for Silver (999).")
       }
 
-      return saveManualIbjaRates({
+      return applyManualMetalRates({
         rateDate: date,
         session,
-        gold999: g999,
-        gold916: g916,
-        gold750: g750,
-        silver999: s999,
-        enteredBy: verifiedBy,
+        gold999: gold999PerGram,
+        gold916: gold916PerGram > 0 ? gold916PerGram : undefined,
+        gold750: gold750PerGram > 0 ? gold750PerGram : undefined,
+        silver999: silver999PerGram,
+        enteredBy: verifiedBy.trim() || "User Manual Entry",
         verifiedFromUrl: "https://ibjarates.com/",
-        notes,
+        notes: notes.trim() || undefined,
       })
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["zakat-rates"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-historical-rates"] })
+      if (onSuccess) onSuccess()
       handleClose()
     },
     onError: (err: Error) => {
@@ -67,17 +124,17 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
   })
 
   const handleClose = () => {
+    if (mutation.isPending) return
     setError(null)
     onClose()
   }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (mutation.isPending) return
     setError(null)
     mutation.mutate()
   }
-
-  if (!isOpen) return null
 
   return (
     <div
@@ -86,7 +143,7 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
       aria-modal="true"
       aria-labelledby="manual-ibja-title"
     >
-      <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden animate-in zoom-in-95 duration-150">
+      <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-xl border border-[#D9E0E8] overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50/80">
           <div className="flex items-center gap-2.5">
@@ -98,13 +155,14 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
                 Record Verified IBJA Benchmark Rates
               </h2>
               <p className="text-xs text-slate-500">
-                Enter domestic rates directly from official IBJA public portal (ibjarates.com).
+                Enter manual Gold &amp; Silver rates (INR/g or IBJA portal units) to recalculate wealth immediately.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleClose}
+            disabled={mutation.isPending}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors cursor-pointer"
             aria-label="Close dialog"
           >
@@ -136,11 +194,40 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
         {/* Form Body */}
         <form onSubmit={handleSubmit}>
           <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+            {/* Unit Mode Toggle */}
+            <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="text-[11px] font-bold text-slate-700 pl-1">Entry Unit:</span>
+              <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch("PER_GRAM")}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                    inputMode === "PER_GRAM"
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Direct ₹ / Gram
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch("IBJA_BOARD")}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                    inputMode === "IBJA_BOARD"
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  IBJA Board (₹/10g · ₹/kg)
+                </button>
+              </div>
+            </div>
+
             {/* Date and Session Selection */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <Label htmlFor="ibja-date" className="text-xs font-semibold text-slate-700">
-                  Rate Date
+                  Effective Date
                 </Label>
                 <Input
                   id="ibja-date"
@@ -168,76 +255,89 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
               </div>
             </div>
 
-            {/* Gold Rates Input (IBJA ₹ / 10g standard) */}
+            {/* Gold Rates Input */}
             <div className="p-3.5 rounded-xl border border-blue-100 bg-blue-50/30 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-blue-900">Gold Benchmark Inputs (₹ per 10g)</span>
-                <span className="text-[10px] text-blue-600 font-medium">Auto-divides by 10</span>
+                <span className="text-xs font-bold text-blue-900">
+                  Gold Manual Rates ({inputMode === "IBJA_BOARD" ? "₹ per 10g" : "₹ per gram"})
+                </span>
+                <span className="text-[10px] text-blue-600 font-medium">
+                  {inputMode === "IBJA_BOARD" ? "Auto-divides by 10" : "Auto-syncs 22K / 18K"}
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <Label htmlFor="ibja-g999" className="text-[11px] font-semibold text-slate-700">
-                    Gold 999 (24k) *
+                    Gold 24K (999) *
                   </Label>
                   <Input
                     id="ibja-g999"
                     type="number"
                     step="any"
-                    placeholder="140054"
-                    value={gold999Per10g}
-                    onChange={(e) => setGold999Per10g(e.target.value)}
+                    value={gold24kInput}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setGold24kInput(val)
+                      const n = parseFloat(val)
+                      if (Number.isFinite(n) && n > 0) {
+                        setGold22kInput(String(Math.round(n * (22 / 24) * 100) / 100))
+                        setGold18kInput(String(Math.round(n * (18 / 24) * 100) / 100))
+                      }
+                    }}
                     className="mt-1 text-xs h-8"
                     required
                   />
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    = ₹{gold999PerGram}/g
+                    = ₹{gold999PerGram.toFixed(2)}/g
                   </span>
                 </div>
 
                 <div>
                   <Label htmlFor="ibja-g916" className="text-[11px] font-semibold text-slate-700">
-                    Gold 916 (22k)
+                    Gold 22K (916)
                   </Label>
                   <Input
                     id="ibja-g916"
                     type="number"
                     step="any"
-                    placeholder="128289"
-                    value={gold916Per10g}
-                    onChange={(e) => setGold916Per10g(e.target.value)}
+                    value={gold22kInput}
+                    onChange={(e) => setGold22kInput(e.target.value)}
                     className="mt-1 text-xs h-8"
                   />
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    = ₹{gold916PerGram}/g
+                    = ₹{gold916PerGram.toFixed(2)}/g
                   </span>
                 </div>
 
                 <div>
                   <Label htmlFor="ibja-g750" className="text-[11px] font-semibold text-slate-700">
-                    Gold 750 (18k)
+                    Gold 18K (750)
                   </Label>
                   <Input
                     id="ibja-g750"
                     type="number"
                     step="any"
-                    placeholder="105041"
-                    value={gold750Per10g}
-                    onChange={(e) => setGold750Per10g(e.target.value)}
+                    value={gold18kInput}
+                    onChange={(e) => setGold18kInput(e.target.value)}
                     className="mt-1 text-xs h-8"
                   />
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    = ₹{gold750PerGram}/g
+                    = ₹{gold750PerGram.toFixed(2)}/g
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Silver Rates Input (IBJA ₹ / 1kg standard) */}
+            {/* Silver Rates Input */}
             <div className="p-3.5 rounded-xl border border-amber-100 bg-amber-50/30 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-900">Silver Benchmark Input (₹ per 1kg)</span>
-                <span className="text-[10px] text-amber-700 font-medium">Auto-divides by 1,000</span>
+                <span className="text-xs font-bold text-amber-900">
+                  Silver Manual Rate ({inputMode === "IBJA_BOARD" ? "₹ per 1kg" : "₹ per gram"})
+                </span>
+                <span className="text-[10px] text-amber-700 font-medium">
+                  {inputMode === "IBJA_BOARD" ? "Auto-divides by 1,000" : "Fine 999 Silver"}
+                </span>
               </div>
 
               <div>
@@ -248,14 +348,17 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
                   id="ibja-s999"
                   type="number"
                   step="any"
-                  placeholder="181344"
-                  value={silver999PerKg}
-                  onChange={(e) => setSilver999PerKg(e.target.value)}
+                  value={silver999Input}
+                  onChange={(e) => setSilver999Input(e.target.value)}
                   className="mt-1 text-xs h-8"
                   required
                 />
                 <span className="text-[10px] text-slate-500 mt-0.5 block">
-                  = ₹{silver999PerGram}/g (Nisab 612.36g = ₹{(parseFloat(silver999PerGram) * 612.36).toLocaleString("en-IN", { maximumFractionDigits: 0 })})
+                  = ₹{silver999PerGram.toFixed(2)}/g (Nisab 612.36g = ₹
+                  {(silver999PerGram * 612.36).toLocaleString("en-IN", {
+                    maximumFractionDigits: 0,
+                  })}
+                  )
                 </span>
               </div>
             </div>
@@ -316,7 +419,7 @@ export function ManualIbjaModal({ isOpen, onClose }: ManualIbjaModalProps) {
               ) : (
                 <>
                   <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
-                  Record Benchmark Rates
+                  Apply Manual Rates
                 </>
               )}
             </Button>

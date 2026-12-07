@@ -8,6 +8,10 @@
 import { supabase } from "../lib/supabase"
 import {
   evaluateHanafiZakat,
+  METAL_PURITY_CODE_CARAT_MAP,
+  normalizeBuyBackRateTo24k,
+  roundCurrency,
+  type MetalPurityRates,
   type ZakatEvaluationOutput,
   type RateSourceStatus,
 } from "../lib/zakatFiqh"
@@ -24,6 +28,8 @@ import {
   type IndianBullionRatesResponse,
   type SrinagarLocalRate,
   type ManualIbjaRateEntry,
+  type ManualMetalRateOverride,
+  type ActiveMetalValuationRates,
   type ValuationSourceMode,
 } from "../types/zakat"
 
@@ -84,6 +90,73 @@ export async function updateOrdinaryEntryMetadata(
   return data
 }
 
+export interface UpdateOrdinaryEntryParams {
+  existingEntry: ZakatWealthEntryRow
+  updates: Omit<ZakatWealthEntryRow, "id" | "user_id" | "created_at" | "updated_at">
+  hasDependentCorrections?: boolean
+}
+
+/**
+ * Updates an ordinary (non-CONVERSION) wealth entry cleanly.
+ * - If only metadata (`description`, `notes`, `source`) changed, updates in place via SQL UPDATE.
+ * - If financial columns (`entry_date`, `entry_type`, `category`, `amount_inr`, `quantity`, `purity_carat`)
+ *   changed, inserts the validated replacement row first and deletes the superseded row so the
+ *   database immutability trigger is respected without risking data loss.
+ */
+export async function updateOrdinaryEntry({
+  existingEntry,
+  updates,
+  hasDependentCorrections = false,
+}: UpdateOrdinaryEntryParams): Promise<ZakatWealthEntryRow> {
+  if (existingEntry.entry_type === "CONVERSION" || updates.entry_type === "CONVERSION") {
+    throw new Error("Conversion entries must be updated using updatePairedConversion().")
+  }
+
+  const sameQuantity =
+    (existingEntry.quantity ?? null) === (updates.quantity ?? null)
+  const samePurity =
+    (existingEntry.purity_carat ?? null) === (updates.purity_carat ?? null)
+  const financialChanged =
+    existingEntry.entry_date !== updates.entry_date ||
+    existingEntry.entry_type !== updates.entry_type ||
+    existingEntry.category !== updates.category ||
+    Number(existingEntry.amount_inr) !== Number(updates.amount_inr) ||
+    !sameQuantity ||
+    !samePurity
+
+  if (!financialChanged) {
+    return updateOrdinaryEntryMetadata(existingEntry.id, {
+      description: updates.description,
+      notes: updates.notes,
+      source: updates.source,
+    })
+  }
+
+  if (hasDependentCorrections) {
+    throw new Error(
+      "This entry has dependent audit corrections locked by the ledger integrity constraint. Metadata can still be updated, or record a new adjustment."
+    )
+  }
+
+  const inserted = await insertOrdinaryEntry({
+    user_id: existingEntry.user_id,
+    ...updates,
+  })
+
+  try {
+    await deleteOrdinaryEntry(existingEntry.id)
+    return inserted
+  } catch (err) {
+    // Roll back replacement insert so duplicate balances never occur if old delete fails
+    try {
+      await deleteOrdinaryEntry(inserted.id)
+    } catch (rollbackErr) {
+      console.error("Rollback of replacement entry failed:", rollbackErr)
+    }
+    throw err
+  }
+}
+
 export async function deleteOrdinaryEntry(id: string): Promise<void> {
   const { error } = await supabase
     .from("zakat_wealth_entries")
@@ -135,6 +208,28 @@ export async function deletePairedConversion(
     throw error
   }
   return data as DeletePairedConversionResult
+}
+
+/**
+ * Safely updates a paired conversion by creating the replacement balanced pair first,
+ * then atomically deleting the previous pair (with rollback if deletion fails).
+ */
+export async function updatePairedConversion(
+  oldEntryId: string,
+  params: CreatePairedConversionParams
+): Promise<CreatePairedConversionResult> {
+  const created = await createPairedConversion(params)
+  try {
+    await deletePairedConversion(oldEntryId)
+    return created
+  } catch (err) {
+    try {
+      await deletePairedConversion(created.source_entry_id)
+    } catch (rollbackErr) {
+      console.error("Rollback of updated paired conversion failed:", rollbackErr)
+    }
+    throw err
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -299,6 +394,9 @@ export async function saveManualIbjaRates(entry: ManualIbjaRateEntry): Promise<b
 const SRINAGAR_RATES_STORAGE_KEY = "7time_zakat_srinagar_rates"
 const VALUATION_SOURCE_KEY = "7time_zakat_valuation_source"
 const ACTIVE_SRINAGAR_ID_KEY = "7time_zakat_active_srinagar_id"
+const ACTIVE_SRINAGAR_GOLD_ID_KEY = "7time_zakat_active_srinagar_gold_id"
+const ACTIVE_SRINAGAR_SILVER_ID_KEY = "7time_zakat_active_srinagar_silver_id"
+const MANUAL_RATES_STORAGE_KEY = "7time_zakat_manual_rate_override"
 
 export function fetchSrinagarLocalRates(): SrinagarLocalRate[] {
   try {
@@ -324,9 +422,49 @@ export function saveSrinagarLocalRate(
   }
   const updated = [newRate, ...current]
   localStorage.setItem(SRINAGAR_RATES_STORAGE_KEY, JSON.stringify(updated))
-  // Automatically select this rate as the active local quote
+  // Automatically select this rate as the active local quote (globally & per metal)
   localStorage.setItem(ACTIVE_SRINAGAR_ID_KEY, newRate.id)
+  localStorage.setItem(
+    newRate.metal === "GOLD" ? ACTIVE_SRINAGAR_GOLD_ID_KEY : ACTIVE_SRINAGAR_SILVER_ID_KEY,
+    newRate.id
+  )
   return newRate
+}
+
+export function updateSrinagarLocalRate(
+  id: string,
+  updates: Partial<Omit<SrinagarLocalRate, "id" | "currency" | "unit">>
+): SrinagarLocalRate | null {
+  const current = fetchSrinagarLocalRates()
+  let updatedItem: SrinagarLocalRate | null = null
+  const next = current.map((item) => {
+    if (item.id !== id) return item
+    updatedItem = { ...item, ...updates, currency: "INR", unit: "g" }
+    return updatedItem
+  })
+  localStorage.setItem(SRINAGAR_RATES_STORAGE_KEY, JSON.stringify(next))
+  if (updatedItem) {
+    localStorage.setItem(ACTIVE_SRINAGAR_ID_KEY, id)
+    localStorage.setItem(
+      (updatedItem as SrinagarLocalRate).metal === "GOLD"
+        ? ACTIVE_SRINAGAR_GOLD_ID_KEY
+        : ACTIVE_SRINAGAR_SILVER_ID_KEY,
+      id
+    )
+  }
+  return updatedItem
+}
+
+export function setActiveSrinagarLocalRate(id: string): SrinagarLocalRate | null {
+  const rates = fetchSrinagarLocalRates()
+  const matched = rates.find((r) => r.id === id) ?? null
+  if (!matched) return null
+  localStorage.setItem(ACTIVE_SRINAGAR_ID_KEY, matched.id)
+  localStorage.setItem(
+    matched.metal === "GOLD" ? ACTIVE_SRINAGAR_GOLD_ID_KEY : ACTIVE_SRINAGAR_SILVER_ID_KEY,
+    matched.id
+  )
+  return matched
 }
 
 export function deleteSrinagarLocalRate(id: string): void {
@@ -335,6 +473,12 @@ export function deleteSrinagarLocalRate(id: string): void {
   localStorage.setItem(SRINAGAR_RATES_STORAGE_KEY, JSON.stringify(filtered))
   if (localStorage.getItem(ACTIVE_SRINAGAR_ID_KEY) === id) {
     localStorage.removeItem(ACTIVE_SRINAGAR_ID_KEY)
+  }
+  if (localStorage.getItem(ACTIVE_SRINAGAR_GOLD_ID_KEY) === id) {
+    localStorage.removeItem(ACTIVE_SRINAGAR_GOLD_ID_KEY)
+  }
+  if (localStorage.getItem(ACTIVE_SRINAGAR_SILVER_ID_KEY) === id) {
+    localStorage.removeItem(ACTIVE_SRINAGAR_SILVER_ID_KEY)
   }
 }
 
@@ -347,6 +491,226 @@ export function getActiveSrinagarLocalRate(): SrinagarLocalRate | null {
     if (matched) return matched
   }
   return rates[0] // Default to the most recent entry
+}
+
+export function getActiveSrinagarQuotesByMetal(selectedId?: string | null): {
+  gold: SrinagarLocalRate | null
+  silver: SrinagarLocalRate | null
+} {
+  const rates = fetchSrinagarLocalRates()
+  if (rates.length === 0) return { gold: null, silver: null }
+
+  const explicit = selectedId ? rates.find((r) => r.id === selectedId) ?? null : null
+  let activeGoldId: string | null = null
+  let activeSilverId: string | null = null
+  try {
+    activeGoldId = localStorage.getItem(ACTIVE_SRINAGAR_GOLD_ID_KEY)
+    activeSilverId = localStorage.getItem(ACTIVE_SRINAGAR_SILVER_ID_KEY)
+  } catch {
+    // ignore storage errors
+  }
+
+  const gold =
+    (explicit?.metal === "GOLD" ? explicit : null) ||
+    (activeGoldId ? rates.find((r) => r.id === activeGoldId && r.metal === "GOLD") ?? null : null) ||
+    rates.find((r) => r.metal === "GOLD") ||
+    null
+
+  const silver =
+    (explicit?.metal === "SILVER" ? explicit : null) ||
+    (activeSilverId ? rates.find((r) => r.id === activeSilverId && r.metal === "SILVER") ?? null : null) ||
+    rates.find((r) => r.metal === "SILVER") ||
+    null
+
+  return { gold, silver }
+}
+
+export function getManualMetalRateOverride(): ManualMetalRateOverride | null {
+  try {
+    const raw = localStorage.getItem(MANUAL_RATES_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (
+      parsed &&
+      typeof parsed.gold999 === "number" &&
+      parsed.gold999 > 0 &&
+      typeof parsed.silver999 === "number" &&
+      parsed.silver999 > 0
+    ) {
+      return parsed as ManualMetalRateOverride
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function saveManualMetalRateOverride(
+  entry: ManualIbjaRateEntry
+): ManualMetalRateOverride {
+  const g999 = roundCurrency(entry.gold999)
+  const g916 = roundCurrency(entry.gold916 && entry.gold916 > 0 ? entry.gold916 : g999 * (22 / 24))
+  const g750 = roundCurrency(entry.gold750 && entry.gold750 > 0 ? entry.gold750 : g999 * (18 / 24))
+  const g585 = roundCurrency(entry.gold585 && entry.gold585 > 0 ? entry.gold585 : g999 * (14 / 24))
+  const s999 = roundCurrency(entry.silver999)
+
+  const record: ManualMetalRateOverride = {
+    gold999: g999,
+    gold916: g916,
+    gold750: g750,
+    gold585: g585,
+    silver999: s999,
+    currency: "INR",
+    effectiveDate: entry.rateDate,
+    updatedAt: new Date().toISOString(),
+    enteredBy: entry.enteredBy || "Manual User Entry",
+    notes: entry.notes,
+  }
+  localStorage.setItem(MANUAL_RATES_STORAGE_KEY, JSON.stringify(record))
+  return record
+}
+
+export function clearManualMetalRateOverride(): void {
+  try {
+    localStorage.removeItem(MANUAL_RATES_STORAGE_KEY)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Records manual Gold & Silver rates in local persistent storage immediately and attempts
+ * to persist to the Supabase daily metal rates table as `MANUAL` when online.
+ */
+export async function applyManualMetalRates(
+  entry: ManualIbjaRateEntry
+): Promise<{ saved: ManualMetalRateOverride; syncedToCloud: boolean }> {
+  const saved = saveManualMetalRateOverride(entry)
+  setValuationSourcePreference("IBJA_MANUAL")
+  try {
+    await saveManualIbjaRates(entry)
+    return { saved, syncedToCloud: true }
+  } catch {
+    return { saved, syncedToCloud: false }
+  }
+}
+
+/**
+ * Resolves the single authoritative set of active rates shown in the UI cards,
+ * add/edit modals, ledger row values, and Hanafi Zakat evaluation engine.
+ */
+export function resolveActiveValuationRates(options: {
+  valuationSource: ValuationSourceMode
+  dailyRates?: DailyMetalRatesResult | null
+  indianRates?: IndianBullionRatesResponse | null
+  manualOverride?: ManualMetalRateOverride | null
+  srinagarGoldQuote?: SrinagarLocalRate | null
+  srinagarSilverQuote?: SrinagarLocalRate | null
+}): ActiveMetalValuationRates {
+  const {
+    valuationSource,
+    dailyRates,
+    indianRates,
+    manualOverride,
+    srinagarGoldQuote,
+    srinagarSilverQuote,
+  } = options
+
+  let gold24k = dailyRates?.goldRate ?? indianRates?.gold?.purity_999 ?? null
+  let gold22k =
+    indianRates?.gold?.purity_916 ?? (gold24k ? roundCurrency(gold24k * (22 / 24)) : null)
+  let gold18k =
+    indianRates?.gold?.purity_750 ?? (gold24k ? roundCurrency(gold24k * (18 / 24)) : null)
+  let gold14k =
+    indianRates?.gold?.purity_585 ?? (gold24k ? roundCurrency(gold24k * (14 / 24)) : null)
+  let silver999 = dailyRates?.silverRate ?? indianRates?.silver?.purity_999 ?? null
+
+  let goldStatus: RateSourceStatus = dailyRates?.goldStatus ?? (gold24k ? "LIVE" : "UNAVAILABLE")
+  let silverStatus: RateSourceStatus =
+    dailyRates?.silverStatus ?? (silver999 ? "LIVE" : "UNAVAILABLE")
+  let goldSourceLabel = "IBJA National Benchmark"
+  let silverSourceLabel = "IBJA National Benchmark"
+  let sourceDescription = "IBJA National Benchmark (TrackLivePrice)"
+  let effectiveDate = indianRates?.effective_date ?? null
+  let updatedAt = indianRates?.retrieved_at ?? null
+
+  if (valuationSource === "IBJA_MANUAL") {
+    if (manualOverride) {
+      gold24k = manualOverride.gold999
+      gold22k = manualOverride.gold916
+      gold18k = manualOverride.gold750
+      gold14k = manualOverride.gold585
+      silver999 = manualOverride.silver999
+      goldStatus = "MANUAL"
+      silverStatus = "MANUAL"
+      effectiveDate = manualOverride.effectiveDate
+      updatedAt = manualOverride.updatedAt
+      goldSourceLabel = "Manual Override"
+      silverSourceLabel = "Manual Override"
+      sourceDescription = `Manual Rate Entry (${manualOverride.effectiveDate})`
+    } else {
+      goldStatus = gold24k ? "MANUAL" : "UNAVAILABLE"
+      silverStatus = silver999 ? "MANUAL" : "UNAVAILABLE"
+      goldSourceLabel = "Manual IBJA Entry"
+      silverSourceLabel = "Manual IBJA Entry"
+      sourceDescription = "Manual IBJA Entry (ibjarates.com verified)"
+    }
+  } else if (valuationSource === "SRINAGAR_LOCAL") {
+    const descParts: string[] = []
+    if (srinagarGoldQuote) {
+      const carat = METAL_PURITY_CODE_CARAT_MAP[srinagarGoldQuote.purity] ?? 24
+      gold24k = normalizeBuyBackRateTo24k(srinagarGoldQuote.buyBackRate, srinagarGoldQuote.purity)
+      gold22k =
+        carat === 22
+          ? roundCurrency(srinagarGoldQuote.buyBackRate)
+          : roundCurrency(gold24k * (22 / 24))
+      gold18k =
+        carat === 18
+          ? roundCurrency(srinagarGoldQuote.buyBackRate)
+          : roundCurrency(gold24k * (18 / 24))
+      gold14k =
+        carat === 14
+          ? roundCurrency(srinagarGoldQuote.buyBackRate)
+          : roundCurrency(gold24k * (14 / 24))
+      goldStatus = "MANUAL"
+      goldSourceLabel = `Local Resale · ${srinagarGoldQuote.jewellerName}`
+      effectiveDate = srinagarGoldQuote.verifiedAt
+      descParts.push(
+        `Srinagar Local Resale Quote (${srinagarGoldQuote.jewellerName} • ₹${srinagarGoldQuote.buyBackRate.toLocaleString("en-IN")}/g • Verified ${srinagarGoldQuote.verifiedAt})`
+      )
+    }
+    if (srinagarSilverQuote) {
+      silver999 = normalizeBuyBackRateTo24k(
+        srinagarSilverQuote.buyBackRate,
+        srinagarSilverQuote.purity
+      )
+      silverStatus = "MANUAL"
+      silverSourceLabel = `Local Resale · ${srinagarSilverQuote.jewellerName}`
+      effectiveDate = effectiveDate || srinagarSilverQuote.verifiedAt
+      descParts.push(
+        `Silver (${srinagarSilverQuote.jewellerName} • ₹${srinagarSilverQuote.buyBackRate.toLocaleString("en-IN")}/g)`
+      )
+    }
+    if (descParts.length > 0) {
+      sourceDescription = descParts.join(" | ")
+    }
+  }
+
+  return {
+    gold24k,
+    gold22k,
+    gold18k,
+    gold14k,
+    silver999,
+    goldStatus,
+    silverStatus,
+    goldSourceLabel,
+    silverSourceLabel,
+    sourceDescription,
+    effectiveDate,
+    updatedAt,
+    currency: "INR",
+  }
 }
 
 export function getValuationSourcePreference(): ValuationSourceMode {
@@ -442,45 +806,44 @@ export async function evaluateLiveUserZakat(
     fetchDailyMetalRates(evalDate),
   ])
 
-  let activeGoldRate = rates.goldRate
-  let activeSilverRate = rates.silverRate
-  let activeGoldStatus = rates.goldStatus
-  let activeSilverStatus = rates.silverStatus
-  let sourceDescription = "IBJA National Benchmark (TrackLivePrice)"
+  const manualOverride =
+    chosenSource === "IBJA_MANUAL" ? getManualMetalRateOverride() : null
+  const srinagarQuotes =
+    chosenSource === "SRINAGAR_LOCAL"
+      ? getActiveSrinagarQuotesByMetal(activeSrinagarRateId)
+      : { gold: null, silver: null }
 
-  // If Srinagar Local Resale valuation is selected
-  if (chosenSource === "SRINAGAR_LOCAL") {
-    const srinagarRates = fetchSrinagarLocalRates()
-    const activeRate = activeSrinagarRateId
-      ? srinagarRates.find((r) => r.id === activeSrinagarRateId)
-      : getActiveSrinagarLocalRate()
+  const activeRates = resolveActiveValuationRates({
+    valuationSource: chosenSource,
+    dailyRates: rates,
+    manualOverride,
+    srinagarGoldQuote: srinagarQuotes.gold,
+    srinagarSilverQuote: srinagarQuotes.silver,
+  })
 
-    if (activeRate) {
-      if (activeRate.metal === "GOLD") {
-        activeGoldRate = activeRate.buyBackRate
-        activeGoldStatus = "MANUAL"
-      } else if (activeRate.metal === "SILVER") {
-        activeSilverRate = activeRate.buyBackRate
-        activeSilverStatus = "MANUAL"
-      }
-      sourceDescription = `Srinagar Local Resale Quote (${activeRate.jewellerName} • ₹${activeRate.buyBackRate.toLocaleString("en-IN")}/g • Verified ${activeRate.verifiedAt})`
-    }
-  } else if (chosenSource === "IBJA_MANUAL") {
-    activeGoldStatus = "MANUAL"
-    activeSilverStatus = "MANUAL"
-    sourceDescription = "Manual IBJA Entry (ibjarates.com verified)"
-  }
+  // Only pass explicit purity schedules when manual/local purity overrides differ from pure 24K proportionality
+  const goldPurityRates: MetalPurityRates | null =
+    activeRates.gold24k &&
+    (chosenSource === "IBJA_MANUAL" || chosenSource === "SRINAGAR_LOCAL")
+      ? {
+          rate24k: activeRates.gold24k,
+          rate22k: activeRates.gold22k,
+          rate18k: activeRates.gold18k,
+          rate14k: activeRates.gold14k,
+        }
+      : null
 
   const pureEntries = entriesRows.map(toWealthEntry)
 
   return evaluateHanafiZakat({
     entries: pureEntries,
     evaluationDate: evalDate,
-    silverRateInrPerGram: activeSilverRate,
-    silverRateStatus: activeSilverStatus,
-    goldRateInrPerGram: activeGoldRate,
-    goldRateStatus: activeGoldStatus,
-    valuationSourceDescription: sourceDescription,
+    silverRateInrPerGram: activeRates.silver999,
+    silverRateStatus: activeRates.silverStatus,
+    goldRateInrPerGram: activeRates.gold24k,
+    goldRateStatus: activeRates.goldStatus,
+    goldPurityRates,
+    valuationSourceDescription: activeRates.sourceDescription,
     config: settingsRow
       ? {
           preferredNisabStandard: settingsRow.preferred_nisab_standard,

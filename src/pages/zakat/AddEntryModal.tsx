@@ -1,16 +1,25 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { insertOrdinaryEntry } from "@/services/zakatService"
-import type { WealthAssetCategory, WealthEntryType } from "@/types/zakat"
+import { insertOrdinaryEntry, updateOrdinaryEntry } from "@/services/zakatService"
+import { getApplicableMetalRatePerGram, roundCurrency } from "@/lib/zakatFiqh"
+import type {
+  ActiveMetalValuationRates,
+  WealthAssetCategory,
+  WealthEntryType,
+  ZakatWealthEntryRow,
+} from "@/types/zakat"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { X, Loader2, Plus, AlertCircle } from "lucide-react"
+import { X, Loader2, Plus, Pencil, AlertCircle, Scale, Info } from "lucide-react"
 
 interface AddEntryModalProps {
   isOpen: boolean
   onClose: () => void
   userId: string
+  entryToEdit?: ZakatWealthEntryRow | null
+  activeRates?: ActiveMetalValuationRates | null
+  hasDependentCorrections?: boolean
 }
 
 const CATEGORY_OPTIONS: { label: string; value: WealthAssetCategory }[] = [
@@ -25,33 +34,142 @@ const CATEGORY_OPTIONS: { label: string; value: WealthAssetCategory }[] = [
   { label: "Doubtful / Bad Receivables (Exempt)", value: "RECEIVABLES_DOUBTFUL" },
   { label: "Immediate Debt (Deductible)", value: "LIABILITIES_IMMEDIATE" },
   { label: "Long-term Debt (Non-deductible)", value: "LIABILITIES_LONG_TERM" },
+  { label: "Personal Expense", value: "PERSONAL_EXPENSE" },
   { label: "Other Eligible Asset", value: "OTHER_ASSET" },
 ]
 
-const ENTRY_TYPE_OPTIONS: { label: string; value: WealthEntryType }[] = [
+const BASE_ENTRY_TYPE_OPTIONS: { label: string; value: WealthEntryType }[] = [
   { label: "Acquired Wealth (Inflow / Salary / Gift)", value: "ACQUIRED" },
+  { label: "Valuation Adjustment (Balance Re-evaluation)", value: "VALUATION_ADJUSTMENT" },
   { label: "Liability Incurred (Debt Taken)", value: "LIABILITY_INCURRED" },
   { label: "Liability Settled (Debt Paid)", value: "LIABILITY_SETTLED" },
   { label: "Expense (Personal Outflow)", value: "EXPENSE" },
 ]
 
-export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
+const GOLD_PURITY_PRESETS = ["24", "22", "18", "14"]
+const SILVER_PURITY_PRESETS = ["24", "22.2", "19.2"]
+
+function formatPurityPreset(category: WealthAssetCategory, carat: number | null | undefined): string {
+  if (carat === null || carat === undefined) return "24"
+  const str = String(Number(carat))
+  const presets = category === "SILVER" ? SILVER_PURITY_PRESETS : GOLD_PURITY_PRESETS
+  return presets.includes(str) ? str : "CUSTOM"
+}
+
+export function AddEntryModal(props: AddEntryModalProps) {
+  if (!props.isOpen) return null
+  return <AddEntryModalContent key={props.entryToEdit?.id ?? "new-entry"} {...props} />
+}
+
+function AddEntryModalContent({
+  onClose,
+  userId,
+  entryToEdit = null,
+  activeRates = null,
+  hasDependentCorrections = false,
+}: Omit<AddEntryModalProps, "isOpen">) {
   const queryClient = useQueryClient()
-  const [entryDate, setEntryDate] = useState(() => new Date().toISOString().split("T")[0])
-  const [entryType, setEntryType] = useState<WealthEntryType>("ACQUIRED")
-  const [category, setCategory] = useState<WealthAssetCategory>("CASH")
-  const [amountInr, setAmountInr] = useState("")
-  const [quantity, setQuantity] = useState("")
-  const [purityCarat, setPurityCarat] = useState("24")
-  const [source, setSource] = useState("Personal Funds")
-  const [description, setDescription] = useState("")
-  const [notes, setNotes] = useState("")
+  const isEditMode = Boolean(entryToEdit)
+
+  const initialCategory: WealthAssetCategory = entryToEdit?.category ?? "CASH"
+  const initialCarat = entryToEdit?.purity_carat ?? 24
+
+  const [entryDate, setEntryDate] = useState(
+    () => entryToEdit?.entry_date || new Date().toISOString().split("T")[0]
+  )
+  const [entryType, setEntryType] = useState<WealthEntryType>(
+    entryToEdit?.entry_type ?? "ACQUIRED"
+  )
+  const [category, setCategory] = useState<WealthAssetCategory>(initialCategory)
+  const [amountInr, setAmountInr] = useState(() =>
+    entryToEdit && initialCategory !== "GOLD" && initialCategory !== "SILVER"
+      ? String(Math.abs(entryToEdit.amount_inr))
+      : ""
+  )
+  const [referenceCostInr, setReferenceCostInr] = useState(() =>
+    entryToEdit && (initialCategory === "GOLD" || initialCategory === "SILVER")
+      ? String(Math.abs(entryToEdit.amount_inr))
+      : ""
+  )
+  const [quantity, setQuantity] = useState(() =>
+    entryToEdit?.quantity !== null && entryToEdit?.quantity !== undefined
+      ? String(Math.abs(entryToEdit.quantity))
+      : ""
+  )
+  const [purityPreset, setPurityPreset] = useState(() =>
+    formatPurityPreset(initialCategory, initialCarat)
+  )
+  const [customCarat, setCustomCarat] = useState(() => String(initialCarat))
+  const [source, setSource] = useState(() => entryToEdit?.source || "Personal Funds")
+  const [description, setDescription] = useState(() => entryToEdit?.description || "")
+  const [notes, setNotes] = useState(() => entryToEdit?.notes || "")
   const [error, setError] = useState<string | null>(null)
 
   const isMetal = category === "GOLD" || category === "SILVER"
 
+  const resolvedCaratNum = (() => {
+    const raw = purityPreset === "CUSTOM" ? customCarat : purityPreset
+    const parsed = parseFloat(raw)
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 24) return null
+    return Math.round(parsed * 100) / 100
+  })()
+
+  const parsedWeightNum = (() => {
+    const parsed = parseFloat(quantity)
+    if (!Number.isFinite(parsed) || parsed <= 0) return null
+    return parsed
+  })()
+
+  const applicableMetalRate = (() => {
+    if (!isMetal || !activeRates || resolvedCaratNum === null) return null
+    return getApplicableMetalRatePerGram(category as "GOLD" | "SILVER", resolvedCaratNum, {
+      goldRateInrPerGram: activeRates.gold24k,
+      silverRateInrPerGram: activeRates.silver999,
+      goldPurityRates: activeRates.gold24k
+        ? {
+            rate24k: activeRates.gold24k,
+            rate22k: activeRates.gold22k,
+            rate18k: activeRates.gold18k,
+            rate14k: activeRates.gold14k,
+          }
+        : null,
+    })
+  })()
+
+  const derivedMetalValuation =
+    isMetal && parsedWeightNum !== null && applicableMetalRate !== null && applicableMetalRate > 0
+      ? roundCurrency(parsedWeightNum * applicableMetalRate)
+      : null
+
+  const metalStatus =
+    category === "GOLD" ? activeRates?.goldStatus : category === "SILVER" ? activeRates?.silverStatus : null
+  const metalSourceLabel =
+    category === "GOLD" ? activeRates?.goldSourceLabel : category === "SILVER" ? activeRates?.silverSourceLabel : null
+
+  const entryTypeOptions =
+    entryToEdit?.entry_type === "CORRECTION"
+      ? [
+          ...BASE_ENTRY_TYPE_OPTIONS,
+          { label: "Audit Correction", value: "CORRECTION" as WealthEntryType },
+        ]
+      : BASE_ENTRY_TYPE_OPTIONS
+
   const mutation = useMutation({
-    mutationFn: insertOrdinaryEntry,
+    mutationFn: async (
+      payload: Omit<ZakatWealthEntryRow, "id" | "user_id" | "created_at" | "updated_at">
+    ) => {
+      if (isEditMode && entryToEdit) {
+        return updateOrdinaryEntry({
+          existingEntry: entryToEdit,
+          updates: payload,
+          hasDependentCorrections,
+        })
+      }
+      return insertOrdinaryEntry({
+        user_id: userId,
+        ...payload,
+      })
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["zakat-entries"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
@@ -63,21 +181,30 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
   })
 
   function handleClose() {
+    if (mutation.isPending) return
     setError(null)
-    setAmountInr("")
-    setQuantity("")
-    setDescription("")
-    setNotes("")
     onClose()
+  }
+
+  function handleCategoryChange(nextCategory: WealthAssetCategory) {
+    setCategory(nextCategory)
+    setError(null)
+    if (nextCategory === "SILVER" && GOLD_PURITY_PRESETS.includes(purityPreset) && purityPreset !== "24") {
+      setPurityPreset("24")
+      setCustomCarat("24")
+    } else if (nextCategory === "GOLD" && SILVER_PURITY_PRESETS.includes(purityPreset) && purityPreset !== "24") {
+      setPurityPreset("24")
+      setCustomCarat("24")
+    }
   }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (mutation.isPending) return
     setError(null)
 
-    const numAmount = parseFloat(amountInr)
-    if (isNaN(numAmount) || numAmount <= 0) {
-      setError("Please enter a valid positive amount in INR.")
+    if (!entryDate) {
+      setError("Entry date is required.")
       return
     }
 
@@ -86,41 +213,79 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
       return
     }
 
-    let numQuantity: number | null = null
-    let numPurity: number | null = null
+    if (entryType === "CORRECTION" && description.trim().length < 5) {
+      setError("Correction description must be at least 5 characters.")
+      return
+    }
 
     if (isMetal) {
-      numQuantity = quantity.trim() !== "" ? parseFloat(quantity) : null
-      numPurity = purityCarat.trim() !== "" ? parseFloat(purityCarat) : null
-
-      if (numQuantity !== null && (isNaN(numQuantity) || numQuantity <= 0)) {
+      if (parsedWeightNum === null || parsedWeightNum <= 0) {
         setError("Metal weight must be a positive number in grams.")
         return
       }
 
-      if (numPurity !== null && (isNaN(numPurity) || numPurity < 1 || numPurity > 24)) {
+      if (resolvedCaratNum === null) {
         setError("Purity must be between 1 and 24 carats.")
         return
       }
+
+      const parsedRefCost =
+        referenceCostInr.trim() !== "" ? parseFloat(referenceCostInr) : null
+      if (parsedRefCost !== null && (!Number.isFinite(parsedRefCost) || parsedRefCost <= 0)) {
+        setError("Optional historical cost reference must be a positive number in INR.")
+        return
+      }
+
+      const persistedAmount =
+        derivedMetalValuation ??
+        parsedRefCost ??
+        (isEditMode && entryToEdit && Number(entryToEdit.amount_inr) > 0
+          ? Number(entryToEdit.amount_inr)
+          : null)
+
+      if (persistedAmount === null || persistedAmount <= 0) {
+        setError(
+          "No active market or manual rate is set for this metal. Fetch live rates, enter a manual rate, or enter an optional purchase cost reference to save."
+        )
+        return
+      }
+
+      mutation.mutate({
+        entry_date: entryDate,
+        entry_type: entryType,
+        category,
+        source: source.trim() || "Personal Funds",
+        amount_inr: roundCurrency(persistedAmount),
+        quantity: parsedWeightNum,
+        purity_carat: resolvedCaratNum,
+        linked_entry_id: null,
+        description: description.trim(),
+        notes: notes.trim() || null,
+        correction_of_entry_id: entryToEdit?.correction_of_entry_id ?? null,
+      })
+      return
+    }
+
+    const numAmount = parseFloat(amountInr)
+    if (isNaN(numAmount) || numAmount <= 0) {
+      setError("Please enter a valid positive amount in INR.")
+      return
     }
 
     mutation.mutate({
-      user_id: userId,
       entry_date: entryDate,
       entry_type: entryType,
       category,
       source: source.trim() || "Personal Funds",
-      amount_inr: numAmount,
-      quantity: numQuantity,
-      purity_carat: numPurity,
+      amount_inr: roundCurrency(numAmount),
+      quantity: null,
+      purity_carat: null,
       linked_entry_id: null,
       description: description.trim(),
       notes: notes.trim() || null,
-      correction_of_entry_id: null,
+      correction_of_entry_id: entryToEdit?.correction_of_entry_id ?? null,
     })
   }
-
-  if (!isOpen) return null
 
   return (
     <div
@@ -134,21 +299,24 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-blue-50 text-blue-600">
-              <Plus className="h-4 w-4" />
+              {isEditMode ? <Pencil className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             </div>
             <div>
               <h2 id="add-entry-title" className="text-base font-bold text-[#172B4D]">
-                Add Wealth Entry
+                {isEditMode ? "Edit Wealth Entry" : "Add Wealth Entry"}
               </h2>
               <p className="text-xs text-[#52627A]">
-                Record assets, debts, cash inflows, or jewelry for Zakat calculation.
+                {isEditMode
+                  ? "Update asset weight, purity, monetary value, category, or notes."
+                  : "Record cash, bank, gold/silver weights, receivables, or immediate debts."}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60 transition-colors"
+            disabled={mutation.isPending}
+            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60 transition-colors cursor-pointer"
             aria-label="Close dialog"
           >
             <X className="h-4 w-4" />
@@ -157,19 +325,21 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
 
         {/* Error Alert */}
         {error && (
-          <div className="mx-6 mt-4 p-3 rounded-xl bg-[#FDECEC] border border-[#F87171]/40 flex items-center gap-2 text-xs font-medium text-[#DC2626]">
+          <div
+            role="alert"
+            className="mx-6 mt-4 p-3 rounded-xl bg-[#FDECEC] border border-[#F87171]/40 flex items-center gap-2 text-xs font-medium text-[#DC2626]"
+          >
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
-        {/* Form Body */}
         <form onSubmit={handleSubmit}>
           <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <Label htmlFor="entryDate" className="text-xs font-bold text-[#172B4D]">
-                  Date
+                  Entry Date
                 </Label>
                 <Input
                   id="entryDate"
@@ -191,7 +361,7 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
                   onChange={(e) => setEntryType(e.target.value as WealthEntryType)}
                   className="mt-1 w-full h-9 rounded-md border border-input bg-transparent px-3 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
-                  {ENTRY_TYPE_OPTIONS.map((opt) => (
+                  {entryTypeOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -207,7 +377,7 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
               <select
                 id="category"
                 value={category}
-                onChange={(e) => setCategory(e.target.value as WealthAssetCategory)}
+                onChange={(e) => handleCategoryChange(e.target.value as WealthAssetCategory)}
                 className="mt-1 w-full h-9 rounded-md border border-input bg-transparent px-3 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {CATEGORY_OPTIONS.map((opt) => (
@@ -218,32 +388,28 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
               </select>
             </div>
 
-            <div>
-              <Label htmlFor="amountInr" className="text-xs font-bold text-[#172B4D]">
-                Amount / Value (₹ INR)
-              </Label>
-              <Input
-                id="amountInr"
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="e.g. 50000"
-                value={amountInr}
-                onChange={(e) => setAmountInr(e.target.value)}
-                className="mt-1 text-xs font-medium"
-                required
-              />
-            </div>
+            {isMetal ? (
+              <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
+                    <Scale className="h-3.5 w-3.5 text-amber-700" />
+                    {category === "GOLD" ? "Gold" : "Silver"} Valuation by Current Market Rate
+                  </span>
+                  {metalStatus && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-800">
+                      {metalStatus === "MANUAL"
+                        ? "MANUAL RATE"
+                        : metalStatus === "LIVE"
+                        ? "LIVE RATE"
+                        : metalStatus}
+                    </span>
+                  )}
+                </div>
 
-            {isMetal && (
-              <div className="p-3 rounded-xl bg-amber-50/50 border border-amber-200/60 space-y-3">
-                <span className="text-[11px] font-bold text-amber-900 block">
-                  {category} Metal Details (for dynamic revaluation)
-                </span>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <Label htmlFor="quantity" className="text-xs text-amber-800">
-                      Weight (Grams)
+                    <Label htmlFor="quantity" className="text-xs font-semibold text-amber-900">
+                      Weight (Grams) *
                     </Label>
                     <Input
                       id="quantity"
@@ -253,26 +419,131 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
                       placeholder="e.g. 15.5"
                       value={quantity}
                       onChange={(e) => setQuantity(e.target.value)}
-                      className="mt-1 text-xs bg-white"
+                      className="mt-1 text-xs bg-white font-medium"
+                      required
                     />
                   </div>
+
                   <div>
-                    <Label htmlFor="purity" className="text-xs text-amber-800">
-                      Purity (Carat)
+                    <Label htmlFor="purity" className="text-xs font-semibold text-amber-900">
+                      {category === "GOLD" ? "Gold Purity" : "Silver Purity"}
                     </Label>
                     <select
                       id="purity"
-                      value={purityCarat}
-                      onChange={(e) => setPurityCarat(e.target.value)}
+                      value={purityPreset}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setPurityPreset(val)
+                        if (val !== "CUSTOM") setCustomCarat(val)
+                      }}
                       className="mt-1 w-full h-9 rounded-md border border-input bg-white px-3 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     >
-                      <option value="24">24 Karat (99.9% Pure)</option>
-                      <option value="22">22 Karat (91.6% Jewelry)</option>
-                      <option value="18">18 Karat (75.0% Jewelry)</option>
-                      <option value="14">14 Karat (58.3%)</option>
+                      {category === "GOLD" ? (
+                        <>
+                          <option value="24">24K (999 Pure Bullion)</option>
+                          <option value="22">22K (916 Hallmarked Jewelry)</option>
+                          <option value="18">18K (750 Jewelry)</option>
+                          <option value="14">14K (585 Jewelry)</option>
+                          <option value="CUSTOM">Custom Carat (1–24)</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="24">999 Fine Silver (Pure)</option>
+                          <option value="22.2">925 Sterling Silver (22.2K eq.)</option>
+                          <option value="19.2">800 Silver (19.2K eq.)</option>
+                          <option value="CUSTOM">Custom Purity Carat (1–24)</option>
+                        </>
+                      )}
                     </select>
                   </div>
                 </div>
+
+                {purityPreset === "CUSTOM" && (
+                  <div>
+                    <Label htmlFor="customCarat" className="text-xs font-semibold text-amber-900">
+                      Custom Purity (Carats, 1–24) *
+                    </Label>
+                    <Input
+                      id="customCarat"
+                      type="number"
+                      step="0.1"
+                      min="1"
+                      max="24"
+                      value={customCarat}
+                      onChange={(e) => setCustomCarat(e.target.value)}
+                      className="mt-1 text-xs bg-white"
+                      required
+                    />
+                  </div>
+                )}
+
+                {/* Read-only Derived Current Valuation */}
+                <div className="p-3 rounded-lg bg-white border border-amber-200/90 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>
+                      Applicable Current Rate ({resolvedCaratNum ?? "—"}K):
+                    </span>
+                    <span className="font-bold text-slate-800" data-testid="applicable-metal-rate">
+                      {applicableMetalRate !== null
+                        ? `₹${applicableMetalRate.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/g`
+                        : "Rate unavailable"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-100">
+                    <span className="text-xs font-bold text-slate-800">
+                      Calculated Market Value (Read-Only)
+                    </span>
+                    <span
+                      className="text-sm font-black text-amber-900"
+                      data-testid="derived-metal-valuation"
+                    >
+                      {derivedMetalValuation !== null
+                        ? `₹${derivedMetalValuation.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-1.5 text-[10px] text-slate-500 pt-0.5">
+                    <Info className="h-3 w-3 shrink-0 mt-0.5 text-amber-600" />
+                    <span>
+                      Derived automatically as <strong>Weight (g) × Applicable Rate/g</strong>
+                      {metalSourceLabel ? ` (${metalSourceLabel})` : ""}. Updates automatically whenever rates change.
+                    </span>
+                  </div>
+                </div>
+
+                {/* Optional Historical Reference Cost */}
+                <div>
+                  <Label htmlFor="referenceCostInr" className="text-[11px] font-semibold text-amber-900">
+                    Original Purchase Amount (Optional Reference Only, ₹ INR)
+                  </Label>
+                  <Input
+                    id="referenceCostInr"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="Optional — does not override live weight × rate"
+                    value={referenceCostInr}
+                    onChange={(e) => setReferenceCostInr(e.target.value)}
+                    className="mt-1 text-xs bg-white"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div>
+                <Label htmlFor="amountInr" className="text-xs font-bold text-[#172B4D]">
+                  Amount / Value (₹ INR)
+                </Label>
+                <Input
+                  id="amountInr"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="e.g. 50000"
+                  value={amountInr}
+                  onChange={(e) => setAmountInr(e.target.value)}
+                  className="mt-1 text-xs font-medium"
+                  required
+                />
               </div>
             )}
 
@@ -341,6 +612,8 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
                   <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
                   Saving...
                 </>
+              ) : isEditMode ? (
+                "Save Changes"
               ) : (
                 "Save Entry"
               )}
@@ -351,4 +624,3 @@ export function AddEntryModal({ isOpen, onClose, userId }: AddEntryModalProps) {
     </div>
   )
 }
-

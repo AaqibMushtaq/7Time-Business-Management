@@ -38,12 +38,16 @@ vi.mock("@/services/zakatService", async (importOriginal) => {
     getValuationSourcePreference: vi.fn().mockReturnValue("IBJA_BENCHMARK"),
     setValuationSourcePreference: vi.fn(),
     evaluateLiveUserZakat: vi.fn(),
+    fetchHawlRecords: vi.fn().mockResolvedValue([]),
     deleteOrdinaryEntry: vi.fn(),
     deletePairedConversion: vi.fn(),
     insertOrdinaryEntry: vi.fn(),
+    updateOrdinaryEntry: vi.fn(),
     createPairedConversion: vi.fn(),
+    updatePairedConversion: vi.fn(),
     saveUserSettings: vi.fn(),
     saveManualIbjaRates: vi.fn(),
+    applyManualMetalRates: vi.fn(),
     saveSrinagarLocalRate: vi.fn(),
     deleteSrinagarLocalRate: vi.fn(),
   }
@@ -530,6 +534,291 @@ describe("ZakatPage Component", () => {
     expect(screen.getByTestId("zakat-summary-net-wealth").textContent).toContain("₹3,05,000.00")
     expect(screen.getByTestId("zakat-summary-nisab").textContent).toContain("₹55,112.40")
     expect(screen.getByTestId("zakat-summary-payable").textContent).toContain("₹7,625.00")
+  })
+
+  it("opens pre-populated edit dialog for ordinary entries and persists updated amount cleanly", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+    vi.mocked(zakatService.updateOrdinaryEntry).mockResolvedValue({
+      ...mockEntries[0],
+      amount_inr: 175000,
+      description: "Revised October Savings",
+    })
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const editButtons = await screen.findAllByRole("button", { name: "Edit entry" })
+    fireEvent.click(editButtons[0])
+
+    expect(await screen.findByText("Edit Wealth Entry")).toBeDefined()
+    const amountInput = screen.getByLabelText(/Amount \/ Value/i) as HTMLInputElement
+    expect(amountInput.value).toBe("150000")
+
+    fireEvent.change(amountInput, { target: { value: "175000" } })
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: "Revised October Savings" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }))
+
+    await waitFor(() => {
+      expect(zakatService.updateOrdinaryEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          existingEntry: expect.objectContaining({ id: "entry-1" }),
+          updates: expect.objectContaining({
+            amount_inr: 175000,
+            description: "Revised October Savings",
+          }),
+        })
+      )
+    })
+  })
+
+  it("cancels edit cleanly without calling update mutation", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const editButtons = await screen.findAllByRole("button", { name: "Edit entry" })
+    fireEvent.click(editButtons[0])
+
+    expect(await screen.findByText("Edit Wealth Entry")).toBeDefined()
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: "Should Be Discarded" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(zakatService.updateOrdinaryEntry).not.toHaveBeenCalled()
+  })
+
+  it("opens paired conversion edit modal for CONVERSION entries and saves via updatePairedConversion", async () => {
+    const pairedCashOut: ZakatWealthEntryRow = {
+      id: "entry-3",
+      user_id: "test-user-123",
+      entry_date: "2026-10-15",
+      entry_type: "CONVERSION",
+      category: "CASH",
+      source: "Asset Conversion",
+      amount_inr: -75000,
+      quantity: null,
+      purity_carat: null,
+      linked_entry_id: "entry-2",
+      description: "[Conversion Out] Gold Bullion",
+      notes: null,
+      correction_of_entry_id: null,
+      created_at: "2026-10-15T00:00:00Z",
+      updated_at: "2026-10-15T00:00:00Z",
+    }
+
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue([mockEntries[1], pairedCashOut])
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+    vi.mocked(zakatService.updatePairedConversion).mockResolvedValue({
+      source_entry_id: "new-3",
+      dest_entry_id: "new-2",
+      amount_inr: 80000,
+      entry_date: "2026-10-15",
+    })
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const editButtons = await screen.findAllByRole("button", { name: "Edit entry" })
+    fireEvent.click(editButtons[0])
+
+    expect(await screen.findByText("Edit Asset Transfer / Conversion")).toBeDefined()
+    const amountInput = screen.getByLabelText(/Transfer Amount/i) as HTMLInputElement
+    fireEvent.change(amountInput, { target: { value: "80000" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }))
+
+    await waitFor(() => {
+      expect(zakatService.updatePairedConversion).toHaveBeenCalledWith(
+        "entry-2",
+        expect.objectContaining({
+          sourceCategory: "CASH",
+          destCategory: "GOLD",
+          amountInr: 80000,
+          destQuantity: 9.375,
+          destPurityCarat: 24,
+        })
+      )
+    })
+  })
+
+  it("derives gold valuation automatically from weight x purity market rate in AddEntryModal and recalculates immediately", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const addBtn = await screen.findByText("Add Wealth Entry")
+    fireEvent.click(addBtn)
+
+    fireEvent.change(screen.getByLabelText(/Asset \/ Debt Category/i), {
+      target: { value: "GOLD" },
+    })
+
+    // 10g * 22K rate (8000 * 22 / 24 = 7333.33/g) = 73,333.30
+    const weightInput = screen.getByLabelText(/Weight \(Grams\)/i)
+    const puritySelect = screen.getByLabelText(/Gold Purity/i)
+    fireEvent.change(weightInput, { target: { value: "10" } })
+    fireEvent.change(puritySelect, { target: { value: "22" } })
+
+    expect(screen.getByTestId("applicable-metal-rate").textContent).toContain("₹7,333.33/g")
+    expect(screen.getByTestId("derived-metal-valuation").textContent).toContain("₹73,333.30")
+
+    // Switching to 18K (6000/g) & 15g updates valuation immediately -> 90,000.00
+    fireEvent.change(puritySelect, { target: { value: "18" } })
+    fireEvent.change(weightInput, { target: { value: "15" } })
+
+    expect(screen.getByTestId("applicable-metal-rate").textContent).toContain("₹6,000.00/g")
+    expect(screen.getByTestId("derived-metal-valuation").textContent).toContain("₹90,000.00")
+  })
+
+  it("displays dynamic market value (weight x current rate) in ledger rows rather than stale purchase price", async () => {
+    const entriesWithHistoricalCost: ZakatWealthEntryRow[] = [
+      {
+        ...mockEntries[0], // 150000 CASH
+      },
+      {
+        ...mockEntries[1], // 9.375g 24k GOLD with historical purchase cost 50,000 (current value = 9.375 * 8000 = 75,000)
+        entry_type: "ACQUIRED",
+        linked_entry_id: null,
+        amount_inr: 50000,
+      },
+    ]
+
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(entriesWithHistoricalCost)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText("₹75,000")).toBeDefined()
+      expect(screen.getByText(/Cost: ₹50,000/)).toBeDefined()
+    })
+  })
+
+  it("applies manual Gold and Silver rate overrides via ManualIbjaModal and labels them clearly", async () => {
+    localStorage.clear()
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue({
+      ...mockEvaluation,
+      rateSourceStatus: "MANUAL",
+    })
+    vi.mocked(zakatService.applyManualMetalRates).mockResolvedValue({
+      saved: {
+        gold999: 9500,
+        gold916: 8708.33,
+        gold750: 7125,
+        gold585: 5541.67,
+        silver999: 120,
+        currency: "INR",
+        effectiveDate: "2026-10-30",
+        updatedAt: "2026-10-30T10:00:00Z",
+        enteredBy: "User",
+      },
+      syncedToCloud: true,
+    })
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const editRatesBtn = await screen.findByText("Edit Manual Rates")
+    fireEvent.click(editRatesBtn)
+
+    const goldInput = await screen.findByLabelText(/Gold 24K/i)
+    const silverInput = screen.getByLabelText(/Silver 999/i)
+    fireEvent.change(goldInput, { target: { value: "9500" } })
+    fireEvent.change(silverInput, { target: { value: "120" } })
+
+    fireEvent.click(screen.getByRole("button", { name: /Apply Manual Rates/i }))
+
+    await waitFor(() => {
+      expect(zakatService.applyManualMetalRates).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gold999: 9500,
+          silver999: 120,
+        })
+      )
+      expect(screen.getByText("✍ MANUAL RATES")).toBeDefined()
+    })
+  })
+
+  it("displays protected archived Hawl snapshots on Hawl & Fiqh Rulings tab", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+    vi.mocked(zakatService.fetchHawlRecords).mockResolvedValue([
+      {
+        id: "hawl-2025",
+        user_id: "test-user-123",
+        hawl_start_date: "2024-09-15",
+        hawl_anniversary_date: "2025-09-04",
+        hijri_start_year: 1446,
+        hijri_start_month: 3,
+        hijri_start_day: 12,
+        status: "HAWL_COMPLETED_DUE",
+        is_confirmed: true,
+        net_wealth_at_start: 120000,
+        net_wealth_at_anniversary: 220000,
+        zakat_due_inr: 5500,
+        zakat_paid_inr: 5500,
+        created_at: "2025-09-04T00:00:00Z",
+        updated_at: "2025-09-04T00:00:00Z",
+      },
+    ])
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByText("Hawl & Fiqh Rulings"))
+
+    expect(
+      await screen.findByText(/Archived & Historical Hawl Snapshots \(Protected\)/i)
+    ).toBeDefined()
+    expect(screen.getByText(/2024-09-15 → 2025-09-04/)).toBeDefined()
+    expect(screen.getByText(/Zakat Due: ₹5,500/)).toBeDefined()
   })
 })
 

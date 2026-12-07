@@ -1,7 +1,13 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { createPairedConversion } from "@/services/zakatService"
-import type { WealthAssetCategory } from "@/types/zakat"
+import { createPairedConversion, updatePairedConversion } from "@/services/zakatService"
+import { getApplicableMetalRatePerGram, roundCurrency } from "@/lib/zakatFiqh"
+import type {
+  ActiveMetalValuationRates,
+  CreatePairedConversionParams,
+  WealthAssetCategory,
+  ZakatWealthEntryRow,
+} from "@/types/zakat"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -10,6 +16,9 @@ import { X, Loader2, ArrowRightLeft, AlertCircle, ShieldCheck } from "lucide-rea
 interface TransferModalProps {
   isOpen: boolean
   onClose: () => void
+  entryToEdit?: ZakatWealthEntryRow | null
+  linkedEntry?: ZakatWealthEntryRow | null
+  activeRates?: ActiveMetalValuationRates | null
 }
 
 const CONVERTIBLE_CATEGORIES: { label: string; value: WealthAssetCategory }[] = [
@@ -24,41 +33,139 @@ const CONVERTIBLE_CATEGORIES: { label: string; value: WealthAssetCategory }[] = 
   { label: "Other Asset", value: "OTHER_ASSET" },
 ]
 
-export function TransferModal({ isOpen, onClose }: TransferModalProps) {
+function stripConversionPrefix(text: string): string {
+  return text.replace(/^\[Conversion (?:Out|In)\]\s*/i, "").trim()
+}
+
+function getInitialConversionState(
+  entryToEdit?: ZakatWealthEntryRow | null,
+  linkedEntry?: ZakatWealthEntryRow | null
+) {
+  if (!entryToEdit) {
+    return {
+      date: new Date().toISOString().split("T")[0],
+      sourceCategory: "CASH" as WealthAssetCategory,
+      destCategory: "BANK" as WealthAssetCategory,
+      amountInr: "",
+      description: "",
+      sourceQuantity: "",
+      sourcePurityCarat: "24",
+      destQuantity: "",
+      destPurityCarat: "24",
+    }
+  }
+
+  const isSource = Number(entryToEdit.amount_inr) < 0
+  const sourceRow = isSource ? entryToEdit : linkedEntry ?? null
+  const destRow = isSource ? linkedEntry ?? null : entryToEdit
+
+  return {
+    date: entryToEdit.entry_date,
+    sourceCategory: sourceRow?.category ?? ("CASH" as WealthAssetCategory),
+    destCategory: destRow?.category ?? ("BANK" as WealthAssetCategory),
+    amountInr: String(Math.abs(Number(entryToEdit.amount_inr))),
+    description: stripConversionPrefix(entryToEdit.description),
+    sourceQuantity:
+      sourceRow?.quantity !== null && sourceRow?.quantity !== undefined
+        ? String(Math.abs(Number(sourceRow.quantity)))
+        : "",
+    sourcePurityCarat:
+      sourceRow?.purity_carat !== null && sourceRow?.purity_carat !== undefined
+        ? String(Number(sourceRow.purity_carat))
+        : "24",
+    destQuantity:
+      destRow?.quantity !== null && destRow?.quantity !== undefined
+        ? String(Math.abs(Number(destRow.quantity)))
+        : "",
+    destPurityCarat:
+      destRow?.purity_carat !== null && destRow?.purity_carat !== undefined
+        ? String(Number(destRow.purity_carat))
+        : "24",
+  }
+}
+
+export function TransferModal(props: TransferModalProps) {
+  if (!props.isOpen) return null
+  return <TransferModalContent key={props.entryToEdit?.id ?? "new-transfer"} {...props} />
+}
+
+function TransferModalContent({
+  onClose,
+  entryToEdit = null,
+  linkedEntry = null,
+  activeRates = null,
+}: Omit<TransferModalProps, "isOpen">) {
   const queryClient = useQueryClient()
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0])
-  const [sourceCategory, setSourceCategory] = useState<WealthAssetCategory>("CASH")
-  const [destCategory, setDestCategory] = useState<WealthAssetCategory>("BANK")
-  const [amountInr, setAmountInr] = useState("")
-  const [description, setDescription] = useState("")
-  const [destQuantity, setDestQuantity] = useState("")
-  const [destPurityCarat, setDestPurityCarat] = useState("24")
+  const isEditMode = Boolean(entryToEdit)
+  const initial = getInitialConversionState(entryToEdit, linkedEntry)
+
+  const [date, setDate] = useState(initial.date)
+  const [sourceCategory, setSourceCategory] = useState<WealthAssetCategory>(initial.sourceCategory)
+  const [destCategory, setDestCategory] = useState<WealthAssetCategory>(initial.destCategory)
+  const [amountInr, setAmountInr] = useState(initial.amountInr)
+  const [description, setDescription] = useState(initial.description)
+  const [sourceQuantity, setSourceQuantity] = useState(initial.sourceQuantity)
+  const [sourcePurityCarat, setSourcePurityCarat] = useState(initial.sourcePurityCarat)
+  const [destQuantity, setDestQuantity] = useState(initial.destQuantity)
+  const [destPurityCarat, setDestPurityCarat] = useState(initial.destPurityCarat)
   const [error, setError] = useState<string | null>(null)
 
+  const isSourceMetal = sourceCategory === "GOLD" || sourceCategory === "SILVER"
   const isDestMetal = destCategory === "GOLD" || destCategory === "SILVER"
 
+  const getDerivedValue = (
+    cat: WealthAssetCategory,
+    qtyStr: string,
+    caratStr: string
+  ): number | null => {
+    if ((cat !== "GOLD" && cat !== "SILVER") || !activeRates) return null
+    const q = parseFloat(qtyStr)
+    const c = parseFloat(caratStr || "24")
+    if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(c) || c < 1 || c > 24) return null
+    const rate = getApplicableMetalRatePerGram(cat, c, {
+      goldRateInrPerGram: activeRates.gold24k,
+      silverRateInrPerGram: activeRates.silver999,
+      goldPurityRates: activeRates.gold24k
+        ? {
+            rate24k: activeRates.gold24k,
+            rate22k: activeRates.gold22k,
+            rate18k: activeRates.gold18k,
+            rate14k: activeRates.gold14k,
+          }
+        : null,
+    })
+    return rate ? roundCurrency(q * rate) : null
+  }
+
+  const derivedSourceMetalVal = getDerivedValue(sourceCategory, sourceQuantity, sourcePurityCarat)
+  const derivedDestMetalVal = getDerivedValue(destCategory, destQuantity, destPurityCarat)
+
   const mutation = useMutation({
-    mutationFn: createPairedConversion,
+    mutationFn: async (params: CreatePairedConversionParams) => {
+      if (isEditMode && entryToEdit) {
+        return updatePairedConversion(entryToEdit.id, params)
+      }
+      return createPairedConversion(params)
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["zakat-entries"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
       handleClose()
     },
     onError: (err: Error) => {
-      setError(err.message || "Failed to create paired conversion.")
+      setError(err.message || "Failed to save paired conversion.")
     },
   })
 
   function handleClose() {
+    if (mutation.isPending) return
     setError(null)
-    setAmountInr("")
-    setDescription("")
-    setDestQuantity("")
     onClose()
   }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (mutation.isPending) return
     setError(null)
 
     if (sourceCategory === destCategory) {
@@ -72,9 +179,27 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
       return
     }
 
+    let numSourceQuantity: number | undefined = undefined
+    let numSourcePurity: number | undefined = undefined
+    if (isSourceMetal) {
+      if (sourceQuantity.trim() !== "") {
+        numSourceQuantity = parseFloat(sourceQuantity)
+        if (isNaN(numSourceQuantity) || numSourceQuantity <= 0) {
+          setError("Disposed metal weight must be a positive number in grams.")
+          return
+        }
+      }
+      if (sourcePurityCarat.trim() !== "") {
+        numSourcePurity = parseFloat(sourcePurityCarat)
+        if (isNaN(numSourcePurity) || numSourcePurity < 1 || numSourcePurity > 24) {
+          setError("Purity must be between 1 and 24 carats.")
+          return
+        }
+      }
+    }
+
     let numDestQuantity: number | undefined = undefined
     let numDestPurity: number | undefined = undefined
-
     if (isDestMetal) {
       if (destQuantity.trim() !== "") {
         numDestQuantity = parseFloat(destQuantity)
@@ -96,14 +221,14 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
       date,
       sourceCategory,
       destCategory,
-      amountInr: numAmount,
+      amountInr: roundCurrency(numAmount),
       description: description.trim() || `Transfer from ${sourceCategory} to ${destCategory}`,
+      sourceQuantity: numSourceQuantity,
+      sourcePurityCarat: numSourcePurity,
       destQuantity: numDestQuantity,
       destPurityCarat: numDestPurity,
     })
   }
-
-  if (!isOpen) return null
 
   return (
     <div
@@ -121,17 +246,20 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
             </div>
             <div>
               <h2 id="transfer-modal-title" className="text-base font-bold text-[#172B4D]">
-                Asset Transfer / Conversion
+                {isEditMode ? "Edit Asset Transfer / Conversion" : "Asset Transfer / Conversion"}
               </h2>
               <p className="text-xs text-[#52627A]">
-                Convert cash to bank, buy gold/silver, or reallocate assets atomically.
+                {isEditMode
+                  ? "Update both paired ledger legs atomically while preventing double-counting."
+                  : "Convert cash to bank, buy gold/silver, or reallocate assets atomically."}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60 transition-colors"
+            disabled={mutation.isPending}
+            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60 transition-colors cursor-pointer"
             aria-label="Close dialog"
           >
             <X className="h-4 w-4" />
@@ -142,7 +270,7 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
         <div className="mx-6 mt-4 p-3 rounded-xl bg-blue-50/70 border border-blue-200/60 flex items-start gap-2.5 text-xs text-blue-900">
           <ShieldCheck className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
           <span>
-            <strong>Double-Entry Ledger Guarantee:</strong> Creates balanced reciprocal records (outgoing and incoming) ensuring total wealth remains conserved with zero double-counting.
+            <strong>Double-Entry Ledger Guarantee:</strong> Maintains balanced reciprocal records (outgoing and incoming) ensuring total wealth remains conserved with zero double-counting.
           </span>
         </div>
 
@@ -225,6 +353,53 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
               />
             </div>
 
+            {isSourceMetal && (
+              <div className="p-3 rounded-xl bg-rose-50/50 border border-rose-200/60 space-y-3">
+                <span className="text-[11px] font-bold text-rose-900 block">
+                  Sold / Disposed {sourceCategory} Details
+                </span>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label htmlFor="sourceQuantity" className="text-xs text-rose-900">
+                      Disposed Weight (Grams)
+                    </Label>
+                    <Input
+                      id="sourceQuantity"
+                      type="number"
+                      step="0.001"
+                      min="0"
+                      placeholder="e.g. 3.25"
+                      value={sourceQuantity}
+                      onChange={(e) => setSourceQuantity(e.target.value)}
+                      className="mt-1 text-xs bg-white"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="sourcePurity" className="text-xs text-rose-900">
+                      Purity (Carat)
+                    </Label>
+                    <select
+                      id="sourcePurity"
+                      value={sourcePurityCarat}
+                      onChange={(e) => setSourcePurityCarat(e.target.value)}
+                      className="mt-1 w-full h-9 rounded-md border border-input bg-white px-3 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <option value="24">24 Karat (99.9%)</option>
+                      <option value="22">22 Karat (91.6%)</option>
+                      <option value="18">18 Karat (75.0%)</option>
+                      <option value="14">14 Karat (58.5%)</option>
+                    </select>
+                  </div>
+                </div>
+                {derivedSourceMetalVal !== null && (
+                  <p className="text-[11px] text-rose-900">
+                    Current Bullion Market Value:{" "}
+                    <strong>₹{derivedSourceMetalVal.toLocaleString("en-IN")}</strong>
+                  </p>
+                )}
+              </div>
+            )}
+
             {isDestMetal && (
               <div className="p-3 rounded-xl bg-amber-50/50 border border-amber-200/60 space-y-3">
                 <span className="text-[11px] font-bold text-amber-900 block">
@@ -259,9 +434,16 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
                       <option value="24">24 Karat (99.9%)</option>
                       <option value="22">22 Karat (91.6%)</option>
                       <option value="18">18 Karat (75.0%)</option>
+                      <option value="14">14 Karat (58.5%)</option>
                     </select>
                   </div>
                 </div>
+                {derivedDestMetalVal !== null && (
+                  <p className="text-[11px] text-amber-900">
+                    Current Bullion Market Value (revalued dynamically):{" "}
+                    <strong>₹{derivedDestMetalVal.toLocaleString("en-IN")}</strong>
+                  </p>
+                )}
               </div>
             )}
 
@@ -299,8 +481,10 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
               {mutation.isPending ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                  Transferring...
+                  Saving...
                 </>
+              ) : isEditMode ? (
+                "Save Changes"
               ) : (
                 "Execute Transfer"
               )}
@@ -311,4 +495,3 @@ export function TransferModal({ isOpen, onClose }: TransferModalProps) {
     </div>
   )
 }
-
