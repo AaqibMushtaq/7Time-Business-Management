@@ -7,15 +7,21 @@ import {
   fetchDailyMetalRates,
   fetchIndianBullionRates,
   fetchSrinagarLocalRates,
+  fetchHawlRecords,
   getValuationSourcePreference,
   setValuationSourcePreference,
   getActiveSrinagarLocalRate,
+  getActiveSrinagarQuotesByMetal,
+  getManualMetalRateOverride,
+  clearManualMetalRateOverride,
+  resolveActiveValuationRates,
   triggerRemoteRatesRefresh,
   evaluateLiveUserZakat,
   deleteOrdinaryEntry,
   deletePairedConversion,
 } from "@/services/zakatService"
-import type { ZakatWealthEntryRow, ValuationSourceMode } from "@/types/zakat"
+import { getEntryCurrentValuation } from "@/lib/zakatFiqh"
+import { toWealthEntry, type ZakatWealthEntryRow, type ValuationSourceMode } from "@/types/zakat"
 import {
   PageContainer,
   PageHeader,
@@ -46,6 +52,7 @@ import {
   CheckCircle2,
   Clock,
   Sparkles,
+  Pencil,
   Trash2,
   AlertTriangle,
   MapPin,
@@ -66,10 +73,13 @@ export default function ZakatPage() {
 
   // Modal States
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
+  const [entryToEdit, setEntryToEdit] = useState<ZakatWealthEntryRow | null>(null)
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false)
+  const [conversionToEdit, setConversionToEdit] = useState<ZakatWealthEntryRow | null>(null)
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false)
   const [isManualIbjaModalOpen, setIsManualIbjaModalOpen] = useState(false)
   const [isSrinagarModalOpen, setIsSrinagarModalOpen] = useState(false)
+  const [manualRateRevision, setManualRateRevision] = useState(0)
 
   // Deletion States
   const [entryToDelete, setEntryToDelete] = useState<ZakatWealthEntryRow | null>(null)
@@ -117,12 +127,26 @@ export default function ZakatPage() {
   })
 
   const {
+    data: hawlRecords = [],
+  } = useQuery({
+    queryKey: ["zakat-hawl-records", userId],
+    queryFn: async () => {
+      try {
+        return await fetchHawlRecords(userId)
+      } catch {
+        return []
+      }
+    },
+    enabled: Boolean(userId),
+  })
+
+  const {
     data: evaluation,
     isLoading: evalLoading,
     isError: evalError,
     refetch: refetchEval,
   } = useQuery({
-    queryKey: ["zakat-evaluation", userId, valuationMode, activeSrinagarRateId],
+    queryKey: ["zakat-evaluation", userId, valuationMode, activeSrinagarRateId, manualRateRevision],
     queryFn: () => evaluateLiveUserZakat(userId, undefined, valuationMode, activeSrinagarRateId || undefined),
     enabled: Boolean(userId),
     placeholderData: (prev) => prev,
@@ -202,6 +226,56 @@ export default function ZakatPage() {
   const isNisabMet = evaluation?.isNisabMet ?? false
   const hawlStatus = evaluation?.hawlStatus ?? "BELOW_NISAB"
   const rateStatus = evaluation?.rateSourceStatus ?? "UNAVAILABLE"
+
+  const manualOverride =
+    valuationMode === "IBJA_MANUAL" ? getManualMetalRateOverride() : null
+  const activeSrinagarByMetal =
+    valuationMode === "SRINAGAR_LOCAL"
+      ? getActiveSrinagarQuotesByMetal(activeSrinagarRateId)
+      : { gold: null, silver: null }
+
+  const activeRates = resolveActiveValuationRates({
+    valuationSource: valuationMode,
+    dailyRates: rates,
+    indianRates,
+    manualOverride,
+    srinagarGoldQuote: activeSrinagarByMetal.gold,
+    srinagarSilverQuote: activeSrinagarByMetal.silver,
+  })
+
+  const entryBalanceRates = {
+    goldRateInrPerGram: activeRates.gold24k,
+    silverRateInrPerGram: activeRates.silver999,
+    goldPurityRates: activeRates.gold24k
+      ? {
+          rate24k: activeRates.gold24k,
+          rate22k: activeRates.gold22k,
+          rate18k: activeRates.gold18k,
+          rate14k: activeRates.gold14k,
+        }
+      : null,
+  }
+
+  const entryIdsWithCorrections = new Set(
+    entries
+      .map((e) => e.correction_of_entry_id)
+      .filter((id): id is string => Boolean(id))
+  )
+
+  const linkedConversionRow =
+    conversionToEdit?.linked_entry_id
+      ? entries.find((e) => e.id === conversionToEdit.linked_entry_id) ?? null
+      : null
+
+  const handleOpenEditEntry = (row: ZakatWealthEntryRow) => {
+    if (row.entry_type === "CONVERSION") {
+      setConversionToEdit(row)
+      setIsTransferModalOpen(true)
+    } else {
+      setEntryToEdit(row)
+      setIsAddModalOpen(true)
+    }
+  }
 
   return (
     <PageContainer>
@@ -291,20 +365,34 @@ export default function ZakatPage() {
                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                   rateStatus === "LIVE"
                     ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : rateStatus === "MANUAL"
+                    ? "bg-amber-50 text-amber-800 border-amber-200"
                     : rateStatus === "STALE"
                     ? "bg-amber-50 text-amber-700 border-amber-200"
                     : "bg-rose-50 text-rose-700 border-rose-200"
                 }`}
               >
-                {rateStatus === "LIVE" ? "● LIVE RATES" : rateStatus === "STALE" ? "⚠ STALE RATES" : "✕ RATES UNAVAILABLE"}
+                {rateStatus === "LIVE"
+                  ? "● LIVE RATES"
+                  : rateStatus === "MANUAL"
+                  ? "✍ MANUAL RATES"
+                  : rateStatus === "STALE"
+                  ? "⚠ STALE RATES"
+                  : "✕ RATES UNAVAILABLE"}
               </span>
+              {activeRates.effectiveDate && (
+                <span className="text-[10px] text-slate-500 font-medium">
+                  INR • Effective {activeRates.effectiveDate}
+                  {activeRates.updatedAt ? ` (${new Date(activeRates.updatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })})` : ""}
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-slate-500">
               {valuationMode === "IBJA_BENCHMARK"
                 ? "Official India Bullion and Jewellers Association (IBJA) domestic benchmarks via TrackLivePrice • Standardized in INR per gram"
                 : valuationMode === "SRINAGAR_LOCAL"
                 ? "Local Kashmir Sarafa buy-back/scrap quotes (excluding making charges and jewel markup)"
-                : "Manually recorded domestic rates verified from official ibjarates.com portal"}
+                : "Manually recorded INR market/resale rates (clearly separated from automated benchmark feeds)"}
             </p>
           </div>
 
@@ -321,14 +409,41 @@ export default function ZakatPage() {
               </Button>
             )}
             {valuationMode === "IBJA_MANUAL" && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsManualIbjaModalOpen(true)}
+                  className="text-xs h-8 cursor-pointer text-amber-800 border-amber-200 hover:bg-amber-50"
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" />
+                  Enter IBJA Rate
+                </Button>
+                {manualOverride && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      clearManualMetalRateOverride()
+                      setManualRateRevision((r) => r + 1)
+                      handleValuationModeChange("IBJA_BENCHMARK")
+                    }}
+                    className="text-xs h-8 cursor-pointer text-slate-600"
+                  >
+                    Use Benchmark
+                  </Button>
+                )}
+              </>
+            )}
+            {valuationMode === "IBJA_BENCHMARK" && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setIsManualIbjaModalOpen(true)}
-                className="text-xs h-8 cursor-pointer text-amber-800 border-amber-200 hover:bg-amber-50"
+                className="text-xs h-8 cursor-pointer text-slate-700"
               >
-                <Plus className="h-3.5 w-3.5 mr-1" />
-                Enter IBJA Rate
+                <Pencil className="h-3 w-3 mr-1" />
+                Edit Manual Rates
               </Button>
             )}
             <Button
@@ -390,7 +505,7 @@ export default function ZakatPage() {
 
         {/* Live Metal Price Cards Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Gold 24k Live Card */}
+          {/* Gold 24k Active Rate Card */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs flex flex-col justify-between relative overflow-hidden">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -398,28 +513,43 @@ export default function ZakatPage() {
                 <span className="text-xs font-bold text-slate-800">Gold Bullion (24k)</span>
               </div>
               <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full">
-                {indianRates?.gold?.session ? `IBJA ${indianRates.gold.session} Session` : "Pure 999"}
+                {activeRates.goldStatus === "MANUAL"
+                  ? activeRates.goldSourceLabel
+                  : indianRates?.gold?.session
+                  ? `IBJA ${indianRates.gold.session} Session`
+                  : "Pure 999"}
               </span>
             </div>
             <div className="mt-2.5 flex items-baseline gap-2">
-              <span className="text-2xl font-black text-slate-900 tracking-tight">
-                {rates?.goldRate ? `₹${rates.goldRate.toLocaleString("en-IN")}/g` : "Pending fetch"}
+              <span className="text-2xl font-black text-slate-900 tracking-tight" data-testid="active-gold-rate">
+                {activeRates.gold24k ? `₹${activeRates.gold24k.toLocaleString("en-IN")}/g` : "Pending fetch"}
               </span>
-              <span className="text-xs text-slate-500 font-medium">Gold 24k (₹{(rates?.goldRate ? rates.goldRate * 10 : 0).toLocaleString("en-IN")}/10g)</span>
+              <span className="text-xs text-slate-500 font-medium">
+                Gold 24k (₹{(activeRates.gold24k ? activeRates.gold24k * 10 : 0).toLocaleString("en-IN")}/10g)
+              </span>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 flex-wrap gap-2">
               <span>
-                22k (916): <strong className="text-slate-700 font-semibold">{indianRates?.gold?.purity_916 ? `₹${Math.round(indianRates.gold.purity_916).toLocaleString("en-IN")}/g` : rates?.goldRate ? `₹${Math.round(rates.goldRate * (22 / 24)).toLocaleString("en-IN")}/g` : "—"}</strong>
+                22k (916):{" "}
+                <strong className="text-slate-700 font-semibold">
+                  {activeRates.gold22k ? `₹${Math.round(activeRates.gold22k).toLocaleString("en-IN")}/g` : "—"}
+                </strong>
                 {" • "}
-                18k (750): <strong className="text-slate-700 font-semibold">{indianRates?.gold?.purity_750 ? `₹${Math.round(indianRates.gold.purity_750).toLocaleString("en-IN")}/g` : rates?.goldRate ? `₹${Math.round(rates.goldRate * (18 / 24)).toLocaleString("en-IN")}/g` : "—"}</strong>
+                18k (750):{" "}
+                <strong className="text-slate-700 font-semibold">
+                  {activeRates.gold18k ? `₹${Math.round(activeRates.gold18k).toLocaleString("en-IN")}/g` : "—"}
+                </strong>
               </span>
               <span className="text-slate-400 text-[10px]">
-                Nisab (87.48g): <strong className="text-slate-600">{rates?.goldRate ? `₹${Math.round(rates.goldRate * 87.48).toLocaleString("en-IN")}` : "—"}</strong>
+                Nisab (87.48g):{" "}
+                <strong className="text-slate-600">
+                  {activeRates.gold24k ? `₹${Math.round(activeRates.gold24k * 87.48).toLocaleString("en-IN")}` : "—"}
+                </strong>
               </span>
             </div>
           </div>
 
-          {/* Silver Live Card */}
+          {/* Silver Active Rate Card */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs flex flex-col justify-between relative overflow-hidden">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -427,21 +557,30 @@ export default function ZakatPage() {
                 <span className="text-xs font-bold text-slate-800">Silver Bullion (Pure)</span>
               </div>
               <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                {indianRates?.silver?.session ? `IBJA ${indianRates.silver.session} Session` : "Fine 999"}
+                {activeRates.silverStatus === "MANUAL"
+                  ? activeRates.silverSourceLabel
+                  : indianRates?.silver?.session
+                  ? `IBJA ${indianRates.silver.session} Session`
+                  : "Fine 999"}
               </span>
             </div>
             <div className="mt-2.5 flex items-baseline gap-2">
-              <span className="text-2xl font-black text-slate-900 tracking-tight">
-                {rates?.silverRate ? `₹${rates.silverRate.toLocaleString("en-IN")}/g` : "Pending fetch"}
+              <span className="text-2xl font-black text-slate-900 tracking-tight" data-testid="active-silver-rate">
+                {activeRates.silver999 ? `₹${activeRates.silver999.toLocaleString("en-IN")}/g` : "Pending fetch"}
               </span>
-              <span className="text-xs text-slate-500 font-medium">Pure Silver (₹{(rates?.silverRate ? rates.silverRate * 1000 : 0).toLocaleString("en-IN")}/kg)</span>
+              <span className="text-xs text-slate-500 font-medium">
+                Pure Silver (₹{(activeRates.silver999 ? activeRates.silver999 * 1000 : 0).toLocaleString("en-IN")}/kg)
+              </span>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 flex-wrap gap-2">
               <span>
                 Standard: <strong className="text-slate-700 font-semibold">Primary Hanafi Nisab Standard</strong>
               </span>
               <span className="text-slate-400 text-[10px]">
-                Nisab (612.36g): <strong className="text-slate-600">{rates?.silverRate ? `₹${Math.round(rates.silverRate * 612.36).toLocaleString("en-IN")}` : "—"}</strong>
+                Nisab (612.36g):{" "}
+                <strong className="text-slate-600">
+                  {activeRates.silver999 ? `₹${Math.round(activeRates.silver999 * 612.36).toLocaleString("en-IN")}` : "—"}
+                </strong>
               </span>
             </div>
           </div>
@@ -616,51 +755,93 @@ export default function ZakatPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredEntries.map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
-                          {row.entry_date}
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <StatusBadge
-                            status={
-                              row.entry_type === "CONVERSION"
-                                ? "info"
-                                : row.entry_type === "ACQUIRED"
-                                ? "success"
-                                : row.entry_type.includes("LIABILITY")
-                                ? "warning"
-                                : "neutral"
-                            }
-                            label={row.entry_type}
-                          />
-                        </td>
-                        <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
-                          {row.category.replace("_", " ")}
-                        </td>
-                        <td className="py-3 px-4 text-slate-600 max-w-xs truncate" title={row.description}>
-                          {row.description}
-                          {row.notes && <span className="block text-[11px] text-slate-400">{row.notes}</span>}
-                        </td>
-                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
-                          {row.quantity ? `${row.quantity}g (${row.purity_carat || 24}k)` : "—"}
-                        </td>
-                        <td className={`py-3 px-4 text-right font-bold whitespace-nowrap ${
-                          row.amount_inr < 0 ? "text-rose-600" : "text-slate-900"
-                        }`}>
-                          {row.amount_inr < 0 ? "-" : ""}₹{Math.abs(row.amount_inr).toLocaleString("en-IN")}
-                        </td>
-                        <td className="py-3 px-4 text-center whitespace-nowrap">
-                          <button
-                            onClick={() => setEntryToDelete(row)}
-                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title={row.entry_type === "CONVERSION" ? "Delete paired conversion" : "Delete entry"}
+                    {filteredEntries.map((row) => {
+                      const valuation = getEntryCurrentValuation(toWealthEntry(row), entryBalanceRates)
+                      const displayAmount = valuation.isMarketValued
+                        ? valuation.currentValueInr
+                        : Number(row.amount_inr)
+                      const showHistoricalRef =
+                        valuation.isMarketValued &&
+                        Math.abs(Math.abs(Number(row.amount_inr)) - Math.abs(displayAmount)) >= 1
+                      return (
+                        <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
+                            {row.entry_date}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <StatusBadge
+                              status={
+                                row.entry_type === "CONVERSION"
+                                  ? "info"
+                                  : row.entry_type === "ACQUIRED"
+                                  ? "success"
+                                  : row.entry_type.includes("LIABILITY")
+                                  ? "warning"
+                                  : "neutral"
+                              }
+                              label={row.entry_type}
+                            />
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
+                            {row.category.replace("_", " ")}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600 max-w-xs truncate" title={row.description}>
+                            {row.description}
+                            {row.notes && <span className="block text-[11px] text-slate-400">{row.notes}</span>}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                            {row.quantity ? `${row.quantity}g (${row.purity_carat || 24}k)` : "—"}
+                          </td>
+                          <td
+                            className={`py-3 px-4 text-right font-bold whitespace-nowrap ${
+                              displayAmount < 0 ? "text-rose-600" : "text-slate-900"
+                            }`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            <div>
+                              {displayAmount < 0 ? "-" : ""}₹{Math.abs(displayAmount).toLocaleString("en-IN")}
+                            </div>
+                            {valuation.isMarketValued && valuation.appliedRatePerGram !== null && (
+                              <span className="block text-[10px] font-medium text-amber-700">
+                                @ ₹{valuation.appliedRatePerGram.toLocaleString("en-IN")}/g
+                                {showHistoricalRef
+                                  ? ` • Cost: ₹${Math.abs(Number(row.amount_inr)).toLocaleString("en-IN")}`
+                                  : ""}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditEntry(row)}
+                                className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
+                                aria-label="Edit entry"
+                                title={
+                                  row.entry_type === "CONVERSION"
+                                    ? "Edit paired conversion"
+                                    : "Edit entry"
+                                }
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEntryToDelete(row)}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                aria-label="Delete entry"
+                                title={
+                                  row.entry_type === "CONVERSION"
+                                    ? "Delete paired conversion"
+                                    : "Delete entry"
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -805,19 +986,75 @@ export default function ZakatPage() {
               • <strong>Zero Reset:</strong> If your total net wealth drops to zero or below at any point during the year, the current Hawl terminates immediately. A new Hawl begins when you re-acquire the Nisab threshold.
             </p>
           </div>
+
+          {hawlRecords.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-800">
+                  Archived &amp; Historical Hawl Snapshots (Protected)
+                </h4>
+                <span className="text-[10px] font-medium text-slate-500">
+                  Preserved independently of live rate updates
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {hawlRecords.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="p-3 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-800">
+                        {rec.hawl_start_date} → {rec.hawl_anniversary_date}
+                      </span>
+                      <span className="block text-[11px] text-slate-500">
+                        Status: {rec.status} • Start Wealth: ₹
+                        {Number(rec.net_wealth_at_start).toLocaleString("en-IN")}
+                        {rec.net_wealth_at_anniversary !== null
+                          ? ` • Anniversary Wealth: ₹${Number(rec.net_wealth_at_anniversary).toLocaleString("en-IN")}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="font-bold text-emerald-700 block">
+                        Zakat Due: ₹{Number(rec.zakat_due_inr ?? 0).toLocaleString("en-IN")}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Paid: ₹{Number(rec.zakat_paid_inr ?? 0).toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* Modals */}
       <AddEntryModal
         isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
+        onClose={() => {
+          setIsAddModalOpen(false)
+          setEntryToEdit(null)
+        }}
         userId={userId}
+        entryToEdit={entryToEdit}
+        activeRates={activeRates}
+        hasDependentCorrections={
+          entryToEdit ? entryIdsWithCorrections.has(entryToEdit.id) : false
+        }
       />
 
       <TransferModal
         isOpen={isTransferModalOpen}
-        onClose={() => setIsTransferModalOpen(false)}
+        onClose={() => {
+          setIsTransferModalOpen(false)
+          setConversionToEdit(null)
+        }}
+        entryToEdit={conversionToEdit}
+        linkedEntry={linkedConversionRow}
+        activeRates={activeRates}
       />
 
       <SettingsModal
@@ -830,6 +1067,12 @@ export default function ZakatPage() {
       <ManualIbjaModal
         isOpen={isManualIbjaModalOpen}
         onClose={() => setIsManualIbjaModalOpen(false)}
+        activeRates={activeRates}
+        onSuccess={() => {
+          setValuationMode("IBJA_MANUAL")
+          setManualRateRevision((r) => r + 1)
+          queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
+        }}
       />
 
       <SrinagarResaleModal
@@ -838,7 +1081,9 @@ export default function ZakatPage() {
         onSuccess={() => {
           setValuationMode("SRINAGAR_LOCAL")
           const active = getActiveSrinagarLocalRate()
-          if (active) setActiveSrinagarRateId(active.id)
+          setActiveSrinagarRateId(active?.id || null)
+          setManualRateRevision((r) => r + 1)
+          queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
         }}
       />
 

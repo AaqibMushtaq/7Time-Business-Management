@@ -12,17 +12,25 @@ import {
   fetchWealthEntries,
   insertOrdinaryEntry,
   updateOrdinaryEntryMetadata,
+  updateOrdinaryEntry,
   deleteOrdinaryEntry,
   createPairedConversion,
+  updatePairedConversion,
   deletePairedConversion,
   fetchDailyMetalRates,
   fetchHistoricalMetalRates,
   fetchIndianBullionRates,
   saveManualIbjaRates,
+  applyManualMetalRates,
+  getManualMetalRateOverride,
+  clearManualMetalRateOverride,
   fetchSrinagarLocalRates,
   saveSrinagarLocalRate,
+  updateSrinagarLocalRate,
   deleteSrinagarLocalRate,
   getActiveSrinagarLocalRate,
+  getActiveSrinagarQuotesByMetal,
+  resolveActiveValuationRates,
   fetchUserSettings,
   saveUserSettings,
   fetchHawlRecords,
@@ -1065,6 +1073,225 @@ describe("zakatService & Adapter Layer", () => {
       expect(result.balances.goldValuation).toBe(1350000)
       expect(result.valuationSourceDescription).toContain("Srinagar Local Resale Quote")
       expect(result.valuationSourceDescription).toContain("Zaina Kadal Jewellers")
+    })
+
+    it("supports dual independent Srinagar local Gold (916) and Silver (999) quotes with purity-matched valuation", async () => {
+      localStorage.clear()
+      const goldQuote = saveSrinagarLocalRate({
+        jewellerName: "Lal Chowk Gold House",
+        metal: "GOLD",
+        purity: "916",
+        buyBackRate: 12400.0,
+        verifiedAt: "2026-10-30",
+        enteredBy: "Aaqib",
+      })
+      const silverQuote = saveSrinagarLocalRate({
+        jewellerName: "Sarafa Silver Works",
+        metal: "SILVER",
+        purity: "999",
+        buyBackRate: 195.0,
+        verifiedAt: "2026-10-30",
+        enteredBy: "Aaqib",
+      })
+
+      const activeQuotes = getActiveSrinagarQuotesByMetal()
+      expect(activeQuotes.gold?.id).toBe(goldQuote.id)
+      expect(activeQuotes.silver?.id).toBe(silverQuote.id)
+
+      const updatedSilver = updateSrinagarLocalRate(silverQuote.id, { buyBackRate: 205 })
+      expect(updatedSilver?.buyBackRate).toBe(205)
+
+      const resolved = resolveActiveValuationRates({
+        valuationSource: "SRINAGAR_LOCAL",
+        srinagarGoldQuote: activeQuotes.gold,
+        srinagarSilverQuote: updatedSilver,
+      })
+
+      expect(resolved.gold22k).toBe(12400)
+      expect(resolved.gold24k).toBe(13527.27)
+      expect(resolved.silver999).toBe(205)
+      expect(resolved.goldStatus).toBe("MANUAL")
+      expect(resolved.silverStatus).toBe("MANUAL")
+    })
+
+    it("persists manual metal rate override offline when edge function is unreachable and preserves timestamp", async () => {
+      clearManualMetalRateOverride()
+      localStorage.clear()
+
+      vi.mocked(supabase.functions.invoke).mockResolvedValueOnce({
+        data: null,
+        error: new Error("Network offline"),
+      })
+
+      const result = await applyManualMetalRates({
+        rateDate: "2026-11-01",
+        session: "PM",
+        gold999: 14100,
+        gold916: 12915,
+        gold750: 10575,
+        silver999: 190,
+        enteredBy: "Auditor",
+        notes: "Offline override",
+      })
+
+      expect(result.syncedToCloud).toBe(false)
+      expect(result.saved.gold999).toBe(14100)
+      expect(result.saved.silver999).toBe(190)
+
+      const persisted = getManualMetalRateOverride()
+      expect(persisted?.gold916).toBe(12915)
+      expect(persisted?.currency).toBe("INR")
+      expect(persisted?.updatedAt).toBeDefined()
+    })
+  })
+
+  describe("Editable Ledger Operations & Rollback Guards", () => {
+    const baseEntry: ZakatWealthEntryRow = {
+      id: "orig-1",
+      user_id: "user-1",
+      entry_date: "2026-10-01",
+      entry_type: "ACQUIRED",
+      category: "CASH",
+      source: "Salary",
+      amount_inr: 50000,
+      quantity: null,
+      purity_carat: null,
+      linked_entry_id: null,
+      description: "Monthly savings",
+      notes: null,
+      correction_of_entry_id: null,
+      created_at: "2026-10-01T00:00:00Z",
+      updated_at: "2026-10-01T00:00:00Z",
+    }
+
+    it("updates metadata in place when no financial fields changed", async () => {
+      const updatedRow = { ...baseEntry, description: "Updated memo", notes: "Verified" }
+      const mockSingle = vi.fn().mockResolvedValue({ data: updatedRow, error: null })
+      const mockSelect = vi.fn().mockReturnValue({ single: mockSingle })
+      const mockEq = vi.fn().mockReturnValue({ select: mockSelect })
+      const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq })
+
+      vi.mocked(supabase.from).mockReturnValue({ update: mockUpdate } as any)
+
+      const res = await updateOrdinaryEntry({
+        existingEntry: baseEntry,
+        updates: {
+          entry_date: baseEntry.entry_date,
+          entry_type: baseEntry.entry_type,
+          category: baseEntry.category,
+          source: baseEntry.source,
+          amount_inr: baseEntry.amount_inr,
+          quantity: null,
+          purity_carat: null,
+          linked_entry_id: null,
+          description: "Updated memo",
+          notes: "Verified",
+          correction_of_entry_id: null,
+        },
+      })
+
+      expect(mockUpdate).toHaveBeenCalledWith({
+        description: "Updated memo",
+        notes: "Verified",
+        source: "Salary",
+      })
+      expect(res.id).toBe("orig-1")
+    })
+
+    it("inserts replacement row first and deletes original on financial edit (and rolls back on delete error)", async () => {
+      const newRow = { ...baseEntry, id: "new-2", amount_inr: 65000 }
+      const mockInsertSingle = vi.fn().mockResolvedValue({ data: newRow, error: null })
+      const mockInsert = vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue({ single: mockInsertSingle }),
+      })
+      const mockDeleteEq = vi
+        .fn()
+        // First delete (old entry orig-1) fails
+        .mockResolvedValueOnce({ error: new Error("RESTRICT violation") })
+        // Second delete (rollback new-2) succeeds
+        .mockResolvedValueOnce({ error: null })
+
+      vi.mocked(supabase.from).mockReturnValue({
+        insert: mockInsert,
+        delete: vi.fn().mockReturnValue({ eq: mockDeleteEq }),
+      } as any)
+
+      await expect(
+        updateOrdinaryEntry({
+          existingEntry: baseEntry,
+          updates: {
+            entry_date: baseEntry.entry_date,
+            entry_type: baseEntry.entry_type,
+            category: baseEntry.category,
+            source: baseEntry.source,
+            amount_inr: 65000,
+            quantity: null,
+            purity_carat: null,
+            linked_entry_id: null,
+            description: baseEntry.description,
+            notes: null,
+            correction_of_entry_id: null,
+          },
+        })
+      ).rejects.toThrow("RESTRICT violation")
+
+      // Verified rollback cleaned up newly inserted row
+      expect(mockDeleteEq).toHaveBeenNthCalledWith(1, "id", "orig-1")
+      expect(mockDeleteEq).toHaveBeenNthCalledWith(2, "id", "new-2")
+    })
+
+    it("rejects financial edits when dependent audit corrections exist", async () => {
+      await expect(
+        updateOrdinaryEntry({
+          existingEntry: baseEntry,
+          hasDependentCorrections: true,
+          updates: {
+            entry_date: baseEntry.entry_date,
+            entry_type: baseEntry.entry_type,
+            category: baseEntry.category,
+            source: baseEntry.source,
+            amount_inr: 70000,
+            quantity: null,
+            purity_carat: null,
+            linked_entry_id: null,
+            description: baseEntry.description,
+            notes: null,
+            correction_of_entry_id: null,
+          },
+        })
+      ).rejects.toThrow(/dependent audit corrections/i)
+    })
+
+    it("updatePairedConversion creates replacement pair first and deletes old pair", async () => {
+      vi.mocked(supabase.rpc)
+        .mockResolvedValueOnce({
+          data: {
+            source_entry_id: "new-out",
+            dest_entry_id: "new-in",
+            amount_inr: 30000,
+            entry_date: "2026-10-30",
+          },
+          error: null,
+        } as any)
+        .mockResolvedValueOnce({
+          data: { deleted_entry_id: "old-out", deleted_linked_id: "old-in", status: "DELETED" },
+          error: null,
+        } as any)
+
+      const res = await updatePairedConversion("old-out", {
+        date: "2026-10-30",
+        sourceCategory: "CASH",
+        destCategory: "GOLD",
+        amountInr: 30000,
+        destQuantity: 2.5,
+        destPurityCarat: 24,
+      })
+
+      expect(res.source_entry_id).toBe("new-out")
+      expect(supabase.rpc).toHaveBeenNthCalledWith(1, "create_zakat_paired_conversion", expect.any(Object))
+      expect(supabase.rpc).toHaveBeenNthCalledWith(2, "delete_zakat_paired_conversion", {
+        p_entry_id: "old-out",
+      })
     })
   })
 })

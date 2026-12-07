@@ -1,10 +1,28 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { saveSrinagarLocalRate, setValuationSourcePreference } from "@/services/zakatService"
+import {
+  deleteSrinagarLocalRate,
+  fetchSrinagarLocalRates,
+  getActiveSrinagarQuotesByMetal,
+  saveSrinagarLocalRate,
+  setActiveSrinagarLocalRate,
+  setValuationSourcePreference,
+  updateSrinagarLocalRate,
+} from "@/services/zakatService"
+import type { SrinagarLocalRate } from "@/types/zakat"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { X, Loader2, CheckCircle2, AlertCircle, MapPin, Info } from "lucide-react"
+import {
+  X,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  MapPin,
+  Info,
+  Pencil,
+  Trash2,
+} from "lucide-react"
 
 interface SrinagarResaleModalProps {
   isOpen: boolean
@@ -12,16 +30,38 @@ interface SrinagarResaleModalProps {
   onSuccess?: () => void
 }
 
-export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResaleModalProps) {
+export function SrinagarResaleModal(props: SrinagarResaleModalProps) {
+  if (!props.isOpen) return null
+  return <SrinagarResaleModalContent {...props} />
+}
+
+function SrinagarResaleModalContent({
+  onClose,
+  onSuccess,
+}: Omit<SrinagarResaleModalProps, "isOpen">) {
   const queryClient = useQueryClient()
+  const [savedQuotes, setSavedQuotes] = useState<SrinagarLocalRate[]>(() =>
+    fetchSrinagarLocalRates()
+  )
+  const [editingQuoteId, setEditingQuoteId] = useState<string | null>(null)
   const [jewellerName, setJewellerName] = useState("Hari Singh High Street Jewellers")
   const [metal, setMetal] = useState<"GOLD" | "SILVER">("GOLD")
   const [purity, setPurity] = useState<"999" | "995" | "916" | "750" | "585">("916")
   const [buyBackRate, setBuyBackRate] = useState("11800")
   const [verifiedAt, setVerifiedAt] = useState(() => new Date().toISOString().split("T")[0])
   const [enteredBy, setEnteredBy] = useState("Aaqib")
-  const [verificationNote, setVerificationNote] = useState("Direct shop counter quote for net cash buy-back (excluding making charges)")
+  const [verificationNote, setVerificationNote] = useState(
+    "Direct shop counter quote for net cash buy-back (excluding making charges)"
+  )
   const [error, setError] = useState<string | null>(null)
+
+  const activeByMetal = getActiveSrinagarQuotesByMetal()
+
+  const refreshQuotes = () => {
+    setSavedQuotes(fetchSrinagarLocalRates())
+    queryClient.invalidateQueries({ queryKey: ["srinagar-rates"] })
+    queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
+  }
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -33,22 +73,33 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
         throw new Error("Please provide the jeweller or Sarafa establishment name.")
       }
 
-      saveSrinagarLocalRate({
-        jewellerName: jewellerName.trim(),
-        metal,
-        purity,
-        buyBackRate: rate,
-        verifiedAt,
-        enteredBy: enteredBy.trim() || "User",
-        verificationNote: verificationNote.trim() || "Local Srinagar resale quote",
-      })
+      if (editingQuoteId) {
+        updateSrinagarLocalRate(editingQuoteId, {
+          jewellerName: jewellerName.trim(),
+          metal,
+          purity,
+          buyBackRate: rate,
+          verifiedAt,
+          enteredBy: enteredBy.trim() || "User",
+          verificationNote: verificationNote.trim() || "Local Srinagar resale quote",
+        })
+      } else {
+        saveSrinagarLocalRate({
+          jewellerName: jewellerName.trim(),
+          metal,
+          purity,
+          buyBackRate: rate,
+          verifiedAt,
+          enteredBy: enteredBy.trim() || "User",
+          verificationNote: verificationNote.trim() || "Local Srinagar resale quote",
+        })
+      }
 
       // Update preference so evaluation activates local rate
       setValuationSourcePreference("SRINAGAR_LOCAL")
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
-      queryClient.invalidateQueries({ queryKey: ["srinagar-rates"] })
+      refreshQuotes()
       if (onSuccess) onSuccess()
       handleClose()
     },
@@ -58,17 +109,44 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
   })
 
   const handleClose = () => {
+    if (mutation.isPending) return
     setError(null)
     onClose()
   }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (mutation.isPending) return
     setError(null)
     mutation.mutate()
   }
 
-  return isOpen ? (
+  const handleSelectQuote = (quote: SrinagarLocalRate) => {
+    setActiveSrinagarLocalRate(quote.id)
+    setValuationSourcePreference("SRINAGAR_LOCAL", quote.id)
+    refreshQuotes()
+    if (onSuccess) onSuccess()
+  }
+
+  const handleStartEditQuote = (quote: SrinagarLocalRate) => {
+    setEditingQuoteId(quote.id)
+    setJewellerName(quote.jewellerName)
+    setMetal(quote.metal)
+    setPurity(quote.purity)
+    setBuyBackRate(String(quote.buyBackRate))
+    setVerifiedAt(quote.verifiedAt)
+    setEnteredBy(quote.enteredBy)
+    setVerificationNote(quote.verificationNote || "")
+  }
+
+  const handleDeleteQuote = (id: string) => {
+    deleteSrinagarLocalRate(id)
+    if (editingQuoteId === id) setEditingQuoteId(null)
+    refreshQuotes()
+    if (onSuccess) onSuccess()
+  }
+
+  return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in duration-150"
       role="dialog"
@@ -94,6 +172,7 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
           <button
             type="button"
             onClick={handleClose}
+            disabled={mutation.isPending}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors cursor-pointer"
             aria-label="Close dialog"
           >
@@ -120,6 +199,76 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
         {/* Form Body */}
         <form onSubmit={handleSubmit}>
           <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+            {savedQuotes.length > 0 && (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                    Saved Local Quotes ({savedQuotes.length})
+                  </span>
+                  {editingQuoteId && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingQuoteId(null)}
+                      className="text-[11px] font-semibold text-purple-700 hover:underline cursor-pointer"
+                    >
+                      + New Quote
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {savedQuotes.map((q) => {
+                    const isActive =
+                      (q.metal === "GOLD" && activeByMetal.gold?.id === q.id) ||
+                      (q.metal === "SILVER" && activeByMetal.silver?.id === q.id)
+                    return (
+                      <div
+                        key={q.id}
+                        className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-[11px] ${
+                          isActive
+                            ? "bg-purple-50 border-purple-300 text-purple-950"
+                            : "bg-white border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectQuote(q)}
+                          className="text-left flex-1 min-w-0 cursor-pointer"
+                        >
+                          <div className="font-bold truncate">
+                            {q.jewellerName} ({q.metal} {q.purity})
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            ₹{q.buyBackRate.toLocaleString("en-IN")}/g • {q.verifiedAt}
+                            {isActive ? " • Active" : ""}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditQuote(q)}
+                            className="p-1 rounded text-slate-500 hover:text-blue-700 hover:bg-blue-50 cursor-pointer"
+                            aria-label={`Edit quote ${q.jewellerName}`}
+                            title="Edit quote"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteQuote(q.id)}
+                            className="p-1 rounded text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            aria-label={`Delete quote ${q.jewellerName}`}
+                            title="Delete quote"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Jeweller Name */}
             <div>
               <Label htmlFor="srinagar-jeweller" className="text-xs font-semibold text-slate-700">
@@ -166,7 +315,9 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
                   <select
                     id="srinagar-purity"
                     value={purity}
-                    onChange={(e) => setPurity(e.target.value as "999" | "995" | "916" | "750" | "585")}
+                    onChange={(e) =>
+                      setPurity(e.target.value as "999" | "995" | "916" | "750" | "585")
+                    }
                     className="mt-1 w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                   >
                     <option value="999">24k (Fine Bullion 999)</option>
@@ -178,7 +329,9 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
                   <select
                     id="srinagar-purity"
                     value={purity}
-                    onChange={(e) => setPurity(e.target.value as "999" | "995" | "916" | "750" | "585")}
+                    onChange={(e) =>
+                      setPurity(e.target.value as "999" | "995" | "916" | "750" | "585")
+                    }
                     className="mt-1 w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                   >
                     <option value="999">Silver 999 (Fine Silver)</option>
@@ -280,7 +433,7 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
               ) : (
                 <>
                   <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
-                  Save & Apply Quote
+                  {editingQuoteId ? "Update & Apply Quote" : "Save & Apply Quote"}
                 </>
               )}
             </Button>
@@ -288,5 +441,5 @@ export function SrinagarResaleModal({ isOpen, onClose, onSuccess }: SrinagarResa
         </form>
       </div>
     </div>
-  ) : null
+  )
 }

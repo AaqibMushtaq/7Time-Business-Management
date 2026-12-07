@@ -13,6 +13,8 @@ import type {
   WealthEntry,
   HanafiZakatConfig,
   ZakatEvaluationOutput,
+  MetalPurityRates,
+  AssetBalanceRates,
 } from "../lib/zakatFiqh"
 
 // Re-export calculation engine types for unified imports
@@ -24,6 +26,8 @@ export type {
   WealthEntry,
   HanafiZakatConfig,
   ZakatEvaluationOutput,
+  MetalPurityRates,
+  AssetBalanceRates,
 }
 
 // ----------------------------------------------------------------------------
@@ -197,6 +201,35 @@ export interface ManualIbjaRateEntry {
   verifiedFromUrl?: string
   enteredBy: string
   notes?: string
+}
+
+export interface ManualMetalRateOverride {
+  gold999: number
+  gold916: number
+  gold750: number
+  gold585: number
+  silver999: number
+  currency: "INR"
+  effectiveDate: string
+  updatedAt: string
+  enteredBy: string
+  notes?: string
+}
+
+export interface ActiveMetalValuationRates {
+  gold24k: number | null
+  gold22k: number | null
+  gold18k: number | null
+  gold14k: number | null
+  silver999: number | null
+  goldStatus: RateSourceStatus
+  silverStatus: RateSourceStatus
+  goldSourceLabel: string
+  silverSourceLabel: string
+  sourceDescription: string
+  effectiveDate: string | null
+  updatedAt: string | null
+  currency: "INR"
 }
 
 // ----------------------------------------------------------------------------

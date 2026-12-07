@@ -4,6 +4,9 @@ import {
   calculateNisabValue,
   createPairedConversionEntries,
   evaluateHanafiZakat,
+  getApplicableMetalRatePerGram,
+  getEntryCurrentValuation,
+  normalizeBuyBackRateTo24k,
   normalizePreciousMetalWeight,
   roundCurrency,
   validateWealthEntry,
@@ -1387,6 +1390,175 @@ describe("Hanafi Zakat Calculation Engine — Defect Remediation & Verification"
         expect(balances.digitalWalletBalance).toBe(5000)
         expect(balances.cashAndBank).toBe(100000) // Exact total conserved
         expect(balances.totalEligibleAssets).toBe(100000)
+      })
+    })
+
+    describe("Dynamic Weight x Market Rate & Purity-Matched Metal Valuation", () => {
+      it("normalizes buy-back quotes (e.g. 916 22K) to 24K equivalent and resolves purity-matched rates", () => {
+        expect(normalizeBuyBackRateTo24k(12400, "916")).toBe(13527.27)
+        expect(normalizeBuyBackRateTo24k(13500, "999")).toBe(13500)
+
+        const rateSchedule = {
+          goldRateInrPerGram: 14000,
+          silverRateInrPerGram: 180,
+          goldPurityRates: {
+            rate24k: 14000,
+            rate22k: 12800,
+            rate18k: 10500,
+            rate14k: 8200,
+          },
+        }
+
+        expect(getApplicableMetalRatePerGram("GOLD", 24, rateSchedule)).toBe(14000)
+        expect(getApplicableMetalRatePerGram("GOLD", 22, rateSchedule)).toBe(12800)
+        expect(getApplicableMetalRatePerGram("GOLD", 18, rateSchedule)).toBe(10500)
+        expect(getApplicableMetalRatePerGram("GOLD", 14, rateSchedule)).toBe(8200)
+        // Custom 20K falls back proportionally from 24K base
+        expect(getApplicableMetalRatePerGram("GOLD", 20, rateSchedule)).toBe(11666.67)
+        // Sterling silver 925 (22.2K) scales proportionally from silver 999 rate
+        expect(getApplicableMetalRatePerGram("SILVER", 22.2, rateSchedule)).toBe(166.5)
+      })
+
+      it("values gold and silver entries from weight x current market rate instead of historical cost", () => {
+        const goldPurchase: WealthEntry = {
+          id: "g-1",
+          entryDate: "2024-05-01",
+          entryType: "ACQUIRED",
+          category: "GOLD",
+          source: "Jewelry",
+          amountInr: 45000, // Old historical purchase cost
+          quantity: 10,
+          purityCarat: 22,
+          description: "22K Gold Ring",
+        }
+        const silverPurchase: WealthEntry = {
+          id: "s-1",
+          entryDate: "2024-05-01",
+          entryType: "ACQUIRED",
+          category: "SILVER",
+          source: "Bullion",
+          amountInr: 6000, // Old historical cost
+          quantity: 100,
+          purityCarat: 24,
+          description: "100g Silver Bar",
+        }
+        const cashEntry: WealthEntry = {
+          id: "c-1",
+          entryDate: "2024-05-01",
+          entryType: "ACQUIRED",
+          category: "CASH",
+          source: "Cash",
+          amountInr: 25000,
+          description: "Cash reserve",
+        }
+
+        const rates = {
+          goldRateInrPerGram: 14000,
+          silverRateInrPerGram: 180,
+          goldPurityRates: {
+            rate24k: 14000,
+            rate22k: 12800,
+            rate18k: 10500,
+          },
+        }
+
+        const goldVal = getEntryCurrentValuation(goldPurchase, rates)
+        expect(goldVal.isMarketValued).toBe(true)
+        expect(goldVal.appliedRatePerGram).toBe(12800)
+        expect(goldVal.currentValueInr).toBe(128000)
+
+        const silverVal = getEntryCurrentValuation(silverPurchase, rates)
+        expect(silverVal.isMarketValued).toBe(true)
+        expect(silverVal.appliedRatePerGram).toBe(180)
+        expect(silverVal.currentValueInr).toBe(18000)
+
+        // Cash retains its monetary value without gram conversion
+        const cashVal = getEntryCurrentValuation(cashEntry, rates)
+        expect(cashVal.isMarketValued).toBe(false)
+        expect(cashVal.currentValueInr).toBe(25000)
+
+        const evalResult = evaluateHanafiZakat({
+          entries: [goldPurchase, silverPurchase, cashEntry],
+          evaluationDate: "2026-10-30",
+          silverRateInrPerGram: 180,
+          silverRateStatus: "LIVE",
+          goldRateInrPerGram: 14000,
+          goldRateStatus: "LIVE",
+          goldPurityRates: rates.goldPurityRates,
+          config: { customHawlStartDate: "2024-05-01", isHawlStartDateConfirmed: true },
+        })
+
+        expect(evalResult.balances.goldValuation).toBe(128000)
+        expect(evalResult.balances.silverValuation).toBe(18000)
+        expect(evalResult.balances.totalEligibleAssets).toBe(171000)
+        expect(evalResult.estimatedZakatDue).toBe(roundCurrency(171000 * 0.025))
+      })
+
+      it("aggregates multiple gold lots of mixed purities (24K + 22K + 18K) and updates Zakat when rates change", () => {
+        const lots: WealthEntry[] = [
+          {
+            id: "lot-24k",
+            entryDate: "2025-01-01",
+            entryType: "ACQUIRED",
+            category: "GOLD",
+            source: "Bullion",
+            amountInr: 10000,
+            quantity: 5,
+            purityCarat: 24,
+            description: "5g 24K Coin",
+          },
+          {
+            id: "lot-22k",
+            entryDate: "2025-02-01",
+            entryType: "ACQUIRED",
+            category: "GOLD",
+            source: "Jewelry",
+            amountInr: 20000,
+            quantity: 10,
+            purityCarat: 22,
+            description: "10g 22K Bangles",
+          },
+          {
+            id: "lot-18k",
+            entryDate: "2025-03-01",
+            entryType: "ACQUIRED",
+            category: "GOLD",
+            source: "Jewelry",
+            amountInr: 15000,
+            quantity: 4,
+            purityCarat: 18,
+            description: "4g 18K Ring",
+          },
+        ]
+
+        const initialEval = evaluateHanafiZakat({
+          entries: lots,
+          evaluationDate: "2026-06-01",
+          silverRateInrPerGram: 100,
+          silverRateStatus: "MANUAL",
+          goldRateInrPerGram: 10000,
+          goldRateStatus: "MANUAL",
+          goldPurityRates: { rate24k: 10000, rate22k: 9160, rate18k: 7500 },
+          config: { customHawlStartDate: "2025-01-01", isHawlStartDateConfirmed: true },
+        })
+
+        // 5*10000 + 10*9160 + 4*7500 = 50000 + 91600 + 30000 = 171600
+        expect(initialEval.balances.goldValuation).toBe(171600)
+
+        const updatedEval = evaluateHanafiZakat({
+          entries: lots,
+          evaluationDate: "2026-06-01",
+          silverRateInrPerGram: 120,
+          silverRateStatus: "MANUAL",
+          goldRateInrPerGram: 12000,
+          goldRateStatus: "MANUAL",
+          goldPurityRates: { rate24k: 12000, rate22k: 11000, rate18k: 9000 },
+          config: { customHawlStartDate: "2025-01-01", isHawlStartDateConfirmed: true },
+        })
+
+        // 5*12000 + 10*11000 + 4*9000 = 60000 + 110000 + 36000 = 206000
+        expect(updatedEval.balances.goldValuation).toBe(206000)
+        expect(updatedEval.estimatedZakatDue).toBe(roundCurrency(206000 * 0.025))
       })
     })
   })
