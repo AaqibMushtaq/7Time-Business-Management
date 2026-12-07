@@ -5,6 +5,7 @@ import {
   fetchWealthEntries,
   fetchUserSettings,
   fetchDailyMetalRates,
+  fetchDailyMetalRatesMetadata,
   fetchIndianBullionRates,
   fetchSrinagarLocalRates,
   fetchHawlRecords,
@@ -81,8 +82,10 @@ export default function ZakatPage() {
   const [isSrinagarModalOpen, setIsSrinagarModalOpen] = useState(false)
   const [manualRateRevision, setManualRateRevision] = useState(0)
 
-  // Deletion States
+  // Deletion & Error States
   const [entryToDelete, setEntryToDelete] = useState<ZakatWealthEntryRow | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [rateRefreshError, setRateRefreshError] = useState<string | null>(null)
 
   // Queries
   const {
@@ -109,6 +112,19 @@ export default function ZakatPage() {
   } = useQuery({
     queryKey: ["zakat-rates"],
     queryFn: () => fetchDailyMetalRates(),
+  })
+
+  const { data: ratesMetadata = null } = useQuery({
+    queryKey: ["zakat-rates-metadata"],
+    queryFn: async () => {
+      try {
+        return typeof fetchDailyMetalRatesMetadata === "function"
+          ? await fetchDailyMetalRatesMetadata()
+          : null
+      } catch {
+        return null
+      }
+    },
   })
 
   const {
@@ -146,9 +162,27 @@ export default function ZakatPage() {
     isError: evalError,
     refetch: refetchEval,
   } = useQuery({
-    queryKey: ["zakat-evaluation", userId, valuationMode, activeSrinagarRateId, manualRateRevision],
-    queryFn: () => evaluateLiveUserZakat(userId, undefined, valuationMode, activeSrinagarRateId || undefined),
-    enabled: Boolean(userId),
+    queryKey: [
+      "zakat-evaluation",
+      userId,
+      valuationMode,
+      activeSrinagarRateId,
+      manualRateRevision,
+      entries.length,
+      settings?.updated_at ?? null,
+      rates?.goldRate ?? null,
+      rates?.silverRate ?? null,
+      indianRates?.retrieved_at ?? null,
+    ],
+    queryFn: () =>
+      evaluateLiveUserZakat(userId, undefined, valuationMode, activeSrinagarRateId || undefined, {
+        entries,
+        settings,
+        dailyRates: rates,
+        dailyMetadata: ratesMetadata,
+        indianRates,
+      }),
+    enabled: Boolean(userId) && !entriesLoading && !ratesLoading,
     placeholderData: (prev) => prev,
   })
 
@@ -168,27 +202,40 @@ export default function ZakatPage() {
       }
     },
     onSuccess: () => {
+      setDeleteError(null)
       queryClient.invalidateQueries({ queryKey: ["zakat-entries"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
       setEntryToDelete(null)
+    },
+    onError: (err: Error) => {
+      setDeleteError(err.message || "Failed to delete wealth entry.")
     },
   })
 
   // Refresh Spot Rates Mutation (triggers Edge Function, then updates query cache)
   const refreshRatesMutation = useMutation({
     mutationFn: async () => {
-      await triggerRemoteRatesRefresh()
+      setRateRefreshError(null)
+      const ok = await triggerRemoteRatesRefresh()
       const [stdRates, ibjaData] = await Promise.all([
         fetchDailyMetalRates(),
         fetchIndianBullionRates(),
       ])
+      if (!ok && !ibjaData) {
+        throw new Error("Benchmark rate service unavailable. You can use Manual IBJA or Local Resale quotes.")
+      }
       return { stdRates, ibjaData }
     },
     onSuccess: ({ stdRates, ibjaData }) => {
+      setRateRefreshError(null)
       queryClient.setQueryData(["zakat-rates"], stdRates)
       queryClient.setQueryData(["zakat-indian-rates"], ibjaData)
+      queryClient.invalidateQueries({ queryKey: ["zakat-rates-metadata"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-evaluation"] })
       queryClient.invalidateQueries({ queryKey: ["zakat-historical-rates"] })
+    },
+    onError: (err: Error) => {
+      setRateRefreshError(err.message || "Failed to refresh benchmark rates.")
     },
   })
 
@@ -237,6 +284,7 @@ export default function ZakatPage() {
   const activeRates = resolveActiveValuationRates({
     valuationSource: valuationMode,
     dailyRates: rates,
+    dailyMetadata: ratesMetadata,
     indianRates,
     manualOverride,
     srinagarGoldQuote: activeSrinagarByMetal.gold,
@@ -298,7 +346,10 @@ export default function ZakatPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setIsTransferModalOpen(true)}
+              onClick={() => {
+                setConversionToEdit(null)
+                setIsTransferModalOpen(true)
+              }}
               className="text-xs h-9 cursor-pointer"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 mr-1.5 text-purple-600" />
@@ -306,7 +357,10 @@ export default function ZakatPage() {
             </Button>
             <Button
               size="sm"
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={() => {
+                setEntryToEdit(null)
+                setIsAddModalOpen(true)
+              }}
               className="text-xs h-9 bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-xs"
             >
               <Plus className="h-3.5 w-3.5 mr-1.5" />
@@ -483,14 +537,38 @@ export default function ZakatPage() {
           </div>
         )}
 
+        {rateRefreshError && (
+          <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-800">
+            <span>{rateRefreshError}</span>
+            <button
+              type="button"
+              onClick={() => setRateRefreshError(null)}
+              className="font-semibold hover:underline cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Active Srinagar Quote Banner when active */}
-        {valuationMode === "SRINAGAR_LOCAL" && srinagarQuotes.length > 0 && (
+        {valuationMode === "SRINAGAR_LOCAL" && (activeSrinagarByMetal.gold || activeSrinagarByMetal.silver) && (
           <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-purple-900">
-            <div className="flex items-center gap-2">
-              <MapPin className="h-4 w-4 text-purple-600 shrink-0" />
-              <span>
-                Active Quote: <strong>{srinagarQuotes[0].jewellerName}</strong> ({srinagarQuotes[0].metal} {srinagarQuotes[0].purity}) @ <strong>₹{srinagarQuotes[0].buyBackRate.toLocaleString("en-IN")}/g</strong> • Verified: {srinagarQuotes[0].verifiedAt}
-              </span>
+            <div className="flex items-start gap-2">
+              <MapPin className="h-4 w-4 text-purple-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                {activeSrinagarByMetal.gold && (
+                  <div>
+                    Active Gold Quote: <strong>{activeSrinagarByMetal.gold.jewellerName}</strong> ({activeSrinagarByMetal.gold.purity}) @{" "}
+                    <strong>₹{activeSrinagarByMetal.gold.buyBackRate.toLocaleString("en-IN")}/g</strong> • Verified: {activeSrinagarByMetal.gold.verifiedAt}
+                  </div>
+                )}
+                {activeSrinagarByMetal.silver && (
+                  <div>
+                    Active Silver Quote: <strong>{activeSrinagarByMetal.silver.jewellerName}</strong> ({activeSrinagarByMetal.silver.purity}) @{" "}
+                    <strong>₹{activeSrinagarByMetal.silver.buyBackRate.toLocaleString("en-IN")}/g</strong> • Verified: {activeSrinagarByMetal.silver.verifiedAt}
+                  </div>
+                )}
+              </div>
             </div>
             <Button
               size="sm"
@@ -498,7 +576,7 @@ export default function ZakatPage() {
               onClick={() => setIsSrinagarModalOpen(true)}
               className="text-xs h-7 border-purple-300 text-purple-900 hover:bg-purple-100 cursor-pointer shrink-0"
             >
-              Change Quote
+              Change Quote{srinagarQuotes.length > 0 ? ` (${srinagarQuotes.length})` : ""}
             </Button>
           </div>
         )}
@@ -507,12 +585,15 @@ export default function ZakatPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Gold 24k Active Rate Card */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs flex flex-col justify-between relative overflow-hidden">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
                 <span className="text-xs font-bold text-slate-800">Gold Bullion (24k)</span>
+                <span className="text-[10px] font-bold text-slate-500 uppercase">
+                  · {activeRates.goldStatus}
+                </span>
               </div>
-              <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full">
+              <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full truncate max-w-[190px]">
                 {activeRates.goldStatus === "MANUAL"
                   ? activeRates.goldSourceLabel
                   : indianRates?.gold?.session
@@ -551,12 +632,15 @@ export default function ZakatPage() {
 
           {/* Silver Active Rate Card */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs flex flex-col justify-between relative overflow-hidden">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-600 inline-block" />
                 <span className="text-xs font-bold text-slate-800">Silver Bullion (Pure)</span>
+                <span className="text-[10px] font-bold text-slate-500 uppercase">
+                  · {activeRates.silverStatus}
+                </span>
               </div>
-              <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+              <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full truncate max-w-[190px]">
                 {activeRates.silverStatus === "MANUAL"
                   ? activeRates.silverSourceLabel
                   : indianRates?.silver?.session
@@ -634,19 +718,29 @@ export default function ZakatPage() {
           value={
             hawlStatus === "HAWL_COMPLETED_DUE"
               ? "ANNIVERSARY REACHED"
-              : hawlStatus === "HAWL_IN_PROGRESS"
+              : hawlStatus === "HAWL_COMPLETED_EXEMPT"
+              ? "EXEMPT (BELOW NISAB)"
+              : hawlStatus === "HAWL_IN_PROGRESS" || hawlStatus === "PROVISIONAL_TRACKING"
               ? `${evaluation?.daysRemainingInHawl ?? 0} Days Left`
               : hawlStatus === "ZERO_RESET"
               ? "ZERO RESET"
+              : hawlStatus === "INSUFFICIENT_DATA"
+              ? "AWAITING HAWL DATA"
               : "BELOW NISAB"
           }
           subtitle={
             evaluation?.hawlAnniversaryDate
-              ? `Anniversary: ${evaluation.hawlAnniversaryDate} (${evaluation.hijriAnniversaryDate?.formatted || ""})`
+              ? `Anniversary: ${evaluation.hawlAnniversaryDate} (${evaluation.hijriAnniversaryDate?.formatted || ""})${hawlStatus === "PROVISIONAL_TRACKING" ? " · Provisional" : ""}`
               : "No active lunar year established"
           }
           icon={Calendar}
-          variant={hawlStatus === "HAWL_COMPLETED_DUE" ? "green" : hawlStatus === "HAWL_IN_PROGRESS" ? "cyan" : "default"}
+          variant={
+            hawlStatus === "HAWL_COMPLETED_DUE"
+              ? "green"
+              : hawlStatus === "HAWL_IN_PROGRESS" || hawlStatus === "PROVISIONAL_TRACKING"
+              ? "cyan"
+              : "default"
+          }
         />
 
         <MetricCard
@@ -706,39 +800,73 @@ export default function ZakatPage() {
         <div className="space-y-4">
           {/* Category Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-            {["ALL", "BANK", "CASH", "DIGITAL_WALLET", "GOLD", "SILVER", "BUSINESS_INVENTORY", "INVESTMENTS", "RECEIVABLES_STRONG", "OTHER_ASSET", "LIABILITIES_IMMEDIATE"].map(
-              (cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
-                    categoryFilter === cat
-                      ? "bg-blue-600 text-white font-bold"
-                      : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  {cat.replace("_", " ")}
-                </button>
-              )
-            )}
+            {[
+              "ALL",
+              "BANK",
+              "CASH",
+              "DIGITAL_WALLET",
+              "GOLD",
+              "SILVER",
+              "BUSINESS_INVENTORY",
+              "INVESTMENTS",
+              "RECEIVABLES_STRONG",
+              "RECEIVABLES_DOUBTFUL",
+              "OTHER_ASSET",
+              "LIABILITIES_IMMEDIATE",
+              "LIABILITIES_LONG_TERM",
+              "PERSONAL_EXPENSE",
+            ].map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-2.5 py-1 rounded-lg font-medium whitespace-nowrap cursor-pointer transition-all ${
+                  categoryFilter === cat
+                    ? "bg-blue-600 text-white font-bold"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {cat.replace(/_/g, " ")}
+              </button>
+            ))}
           </div>
 
           {filteredEntries.length === 0 ? (
-            <EmptyState
-              icon={Coins}
-              title="No Wealth Entries Recorded"
-              description="Start recording your cash, bank balances, gold, silver, inventory, or eligible debts to calculate your Zakat accurately."
-              action={
-                <Button
-                  size="sm"
-                  onClick={() => setIsAddModalOpen(true)}
-                  className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                >
-                  <Plus className="h-3.5 w-3.5 mr-1.5" />
-                  Add First Asset
-                </Button>
-              }
-            />
+            entries.length > 0 && categoryFilter !== "ALL" ? (
+              <EmptyState
+                icon={Coins}
+                title={`No Entries in ${categoryFilter.replace(/_/g, " ")}`}
+                description="No ledger records match the active category filter."
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setCategoryFilter("ALL")}
+                    className="cursor-pointer"
+                  >
+                    Show All Entries ({entries.length})
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                icon={Coins}
+                title="No Wealth Entries Recorded"
+                description="Start recording your cash, bank balances, gold, silver, inventory, or eligible debts to calculate your Zakat accurately."
+                action={
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEntryToEdit(null)
+                      setIsAddModalOpen(true)
+                    }}
+                    className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5 mr-1.5" />
+                    Add First Asset
+                  </Button>
+                }
+              />
+            )
           ) : (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
               <div className="overflow-x-auto">
@@ -783,7 +911,7 @@ export default function ZakatPage() {
                             />
                           </td>
                           <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
-                            {row.category.replace("_", " ")}
+                            {row.category.replace(/_/g, " ")}
                           </td>
                           <td className="py-3 px-4 text-slate-600 max-w-xs truncate" title={row.description}>
                             {row.description}
@@ -1087,12 +1215,35 @@ export default function ZakatPage() {
         }}
       />
 
+      {deleteError && !entryToDelete && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 max-w-sm p-3 rounded-xl bg-rose-50 border border-rose-300 shadow-lg text-xs text-rose-800 flex items-center justify-between gap-2"
+        >
+          <span>{deleteError}</span>
+          <button
+            type="button"
+            onClick={() => setDeleteError(null)}
+            className="font-bold hover:underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <ConfirmDialog
         open={Boolean(entryToDelete)}
-        onOpenChange={(open) => !open && setEntryToDelete(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEntryToDelete(null)
+            setDeleteError(null)
+          }
+        }}
         title={entryToDelete?.entry_type === "CONVERSION" ? "Delete Paired Conversion" : "Delete Wealth Entry"}
         description={
-          entryToDelete?.entry_type === "CONVERSION"
+          deleteError
+            ? `Error: ${deleteError}`
+            : entryToDelete?.entry_type === "CONVERSION"
             ? "This is an atomic paired conversion. Deleting it will delete BOTH reciprocal conversion records from your ledger."
             : "Are you sure you want to delete this wealth entry? This action will immediately recalculate your Zakat status."
         }

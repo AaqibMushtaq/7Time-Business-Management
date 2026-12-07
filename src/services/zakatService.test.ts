@@ -1293,5 +1293,187 @@ describe("zakatService & Adapter Layer", () => {
         p_entry_id: "old-out",
       })
     })
+
+    it("live evaluation without explicit date queries latest DB rates instead of strictly failing when today's row is absent", async () => {
+      const mockLimit = vi.fn().mockResolvedValue({
+        data: [
+          {
+            id: "r-gold",
+            rate_date: "2026-12-05",
+            metal: "GOLD",
+            currency: "INR",
+            rate_per_gram_24k: 13500,
+            rate_per_gram_22k: 12375,
+            rate_per_gram_18k: 10125,
+            source_status: "LIVE",
+            fetched_at: "2026-12-05T12:00:00Z",
+            provider: "IBJA",
+          },
+          {
+            id: "r-silver",
+            rate_date: "2026-12-05",
+            metal: "SILVER",
+            currency: "INR",
+            rate_per_gram_24k: 175,
+            rate_per_gram_22k: null,
+            rate_per_gram_18k: null,
+            source_status: "LIVE",
+            fetched_at: "2026-12-05T12:00:00Z",
+            provider: "IBJA",
+          },
+        ],
+        error: null,
+      })
+
+      vi.mocked(supabase.from).mockImplementation((table: string) => {
+        if (table === "zakat_wealth_entries") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                order: vi.fn().mockReturnValue({
+                  order: vi.fn().mockResolvedValue({ data: [], error: null }),
+                }),
+              }),
+            }),
+          } as any
+        }
+        if (table === "zakat_user_settings") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+              }),
+            }),
+          } as any
+        }
+        if (table === "zakat_daily_metal_rates") {
+          return {
+            select: vi.fn().mockReturnValue({
+              order: vi.fn().mockReturnValue({ limit: mockLimit }),
+            }),
+          } as any
+        }
+        return {} as any
+      })
+
+      const evaluation = await evaluateLiveUserZakat("user-1", undefined, "IBJA_BENCHMARK")
+      expect(mockLimit).toHaveBeenCalledWith(4)
+      expect(evaluation.ratePerGramUsed).toBe(175)
+      expect(evaluation.nisabValueInr).not.toBeNull()
+    })
+
+    it("resolveActiveValuationRates prefers Srinagar silver quote date over stale benchmark date and reads DB metadata fallback", () => {
+      const resolvedSrinagarSilverOnly = resolveActiveValuationRates({
+        valuationSource: "SRINAGAR_LOCAL",
+        dailyRates: {
+          goldRate: 14000,
+          silverRate: 180,
+          goldStatus: "LIVE",
+          silverStatus: "LIVE",
+        },
+        indianRates: {
+          provider: "TrackLivePrice",
+          original_benchmark: "IBJA",
+          currency: "INR",
+          unit: "g",
+          source_status: "LIVE",
+          effective_date: "2026-11-01",
+          published_at: "2026-11-01 PM",
+          retrieved_at: "2026-11-01T12:00:00Z",
+          attribution: "TrackLivePrice",
+          gold: { purity_999: 14000, purity_995: null, purity_916: 12824, purity_750: 10500, purity_585: null, am: null, pm: 14000, session: "PM" },
+          silver: { purity_999: 180, am: null, pm: 180, session: "PM" },
+        },
+        srinagarSilverQuote: {
+          id: "srn-silver-1",
+          jewellerName: "Kashmir Silver House",
+          metal: "SILVER",
+          purity: "999",
+          buyBackRate: 192,
+          currency: "INR",
+          unit: "g",
+          verifiedAt: "2026-12-07",
+          enteredBy: "Aaqib",
+        },
+      })
+
+      expect(resolvedSrinagarSilverOnly.effectiveDate).toBe("2026-12-07")
+      expect(resolvedSrinagarSilverOnly.gold24k).toBe(14000)
+      expect(resolvedSrinagarSilverOnly.silver999).toBe(192)
+      expect(resolvedSrinagarSilverOnly.sourceDescription).toContain("Gold: IBJA Benchmark")
+
+      const resolvedDbFallback = resolveActiveValuationRates({
+        valuationSource: "IBJA_BENCHMARK",
+        dailyRates: {
+          goldRate: 13800,
+          silverRate: 170,
+          goldStatus: "STALE",
+          silverStatus: "STALE",
+        },
+        dailyMetadata: {
+          effectiveDate: "2026-12-04",
+          updatedAt: "2026-12-04T15:00:00Z",
+          gold22kRate: 12640,
+          gold18kRate: 10350,
+          goldProvider: "IBJA",
+          silverProvider: "IBJA",
+        },
+      })
+
+      expect(resolvedDbFallback.effectiveDate).toBe("2026-12-04")
+      expect(resolvedDbFallback.updatedAt).toBe("2026-12-04T15:00:00Z")
+      expect(resolvedDbFallback.gold22k).toBe(12640)
+      expect(resolvedDbFallback.gold18k).toBe(10350)
+    })
+
+    it("evaluateLiveUserZakat skips redundant fetches when preloaded data is supplied", async () => {
+      vi.clearAllMocks()
+
+      const evalOut = await evaluateLiveUserZakat(
+        "user-1",
+        "2026-12-07",
+        "IBJA_BENCHMARK",
+        undefined,
+        {
+          entries: [
+            {
+              id: "g-22k",
+              user_id: "user-1",
+              entry_date: "2025-01-01",
+              entry_type: "ACQUIRED",
+              category: "GOLD",
+              source: "Jewelry",
+              amount_inr: 50000,
+              quantity: 10,
+              purity_carat: 22,
+              linked_entry_id: null,
+              description: "10g 22k chain",
+              notes: null,
+              correction_of_entry_id: null,
+              created_at: "2025-01-01T00:00:00Z",
+              updated_at: "2025-01-01T00:00:00Z",
+            },
+          ],
+          settings: null,
+          dailyRates: {
+            goldRate: 14000,
+            silverRate: 180,
+            goldStatus: "LIVE",
+            silverStatus: "LIVE",
+          },
+          dailyMetadata: {
+            effectiveDate: "2026-12-07",
+            updatedAt: "2026-12-07T10:00:00Z",
+            gold22kRate: 12824,
+            gold18kRate: 10500,
+            goldProvider: "IBJA",
+            silverProvider: "IBJA",
+          },
+        }
+      )
+
+      expect(supabase.from).not.toHaveBeenCalled()
+      expect(evalOut.balances.goldValuation).toBe(128240)
+    })
   })
 })

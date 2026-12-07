@@ -239,14 +239,17 @@ export async function updatePairedConversion(
 export interface DailyMetalRatesResult {
   silverRate: number | null
   goldRate: number | null
-  gold22kRate?: number | null
-  gold18kRate?: number | null
   silverStatus: RateSourceStatus
   goldStatus: RateSourceStatus
-  provider?: string
-  session?: "AM" | "PM" | "CLOSE"
-  effectiveDate?: string
-  attribution?: string
+}
+
+export interface DailyMetalRatesMetadata {
+  effectiveDate: string | null
+  updatedAt: string | null
+  gold22kRate: number | null
+  gold18kRate: number | null
+  goldProvider: string | null
+  silverProvider: string | null
 }
 
 /**
@@ -308,7 +311,7 @@ export async function fetchDailyMetalRates(date?: string): Promise<DailyMetalRat
   if (date) {
     query = query.eq("rate_date", date)
   } else {
-    query = query.order("rate_date", { ascending: false }).limit(2)
+    query = query.order("rate_date", { ascending: false }).limit(4)
   }
 
   const { data, error } = await query
@@ -332,6 +335,39 @@ export async function fetchDailyMetalRates(date?: string): Promise<DailyMetalRat
     goldRate: goldRow ? Number(goldRow.rate_per_gram_24k) : null,
     silverStatus: (silverRow?.source_status as RateSourceStatus) ?? "UNAVAILABLE",
     goldStatus: (goldRow?.source_status as RateSourceStatus) ?? "UNAVAILABLE",
+  }
+}
+
+export async function fetchDailyMetalRatesMetadata(date?: string): Promise<DailyMetalRatesMetadata> {
+  let query = supabase.from("zakat_daily_metal_rates").select("*")
+  if (date) {
+    query = query.eq("rate_date", date)
+  } else {
+    query = query.order("rate_date", { ascending: false }).limit(4)
+  }
+
+  const { data, error } = await query
+  if (error || !data) {
+    return {
+      effectiveDate: null,
+      updatedAt: null,
+      gold22kRate: null,
+      gold18kRate: null,
+      goldProvider: null,
+      silverProvider: null,
+    }
+  }
+
+  const rows = data as ZakatDailyMetalRateRow[]
+  const goldRow = rows.find((r) => r.metal === "GOLD")
+  const silverRow = rows.find((r) => r.metal === "SILVER")
+  return {
+    effectiveDate: goldRow?.rate_date ?? silverRow?.rate_date ?? null,
+    updatedAt: goldRow?.fetched_at ?? silverRow?.fetched_at ?? null,
+    gold22kRate: goldRow?.rate_per_gram_22k ? Number(goldRow.rate_per_gram_22k) : null,
+    gold18kRate: goldRow?.rate_per_gram_18k ? Number(goldRow.rate_per_gram_18k) : null,
+    goldProvider: goldRow?.provider ?? null,
+    silverProvider: silverRow?.provider ?? null,
   }
 }
 
@@ -602,6 +638,7 @@ export async function applyManualMetalRates(
 export function resolveActiveValuationRates(options: {
   valuationSource: ValuationSourceMode
   dailyRates?: DailyMetalRatesResult | null
+  dailyMetadata?: DailyMetalRatesMetadata | null
   indianRates?: IndianBullionRatesResponse | null
   manualOverride?: ManualMetalRateOverride | null
   srinagarGoldQuote?: SrinagarLocalRate | null
@@ -610,6 +647,7 @@ export function resolveActiveValuationRates(options: {
   const {
     valuationSource,
     dailyRates,
+    dailyMetadata,
     indianRates,
     manualOverride,
     srinagarGoldQuote,
@@ -618,9 +656,13 @@ export function resolveActiveValuationRates(options: {
 
   let gold24k = dailyRates?.goldRate ?? indianRates?.gold?.purity_999 ?? null
   let gold22k =
-    indianRates?.gold?.purity_916 ?? (gold24k ? roundCurrency(gold24k * (22 / 24)) : null)
+    indianRates?.gold?.purity_916 ??
+    dailyMetadata?.gold22kRate ??
+    (gold24k ? roundCurrency(gold24k * (22 / 24)) : null)
   let gold18k =
-    indianRates?.gold?.purity_750 ?? (gold24k ? roundCurrency(gold24k * (18 / 24)) : null)
+    indianRates?.gold?.purity_750 ??
+    dailyMetadata?.gold18kRate ??
+    (gold24k ? roundCurrency(gold24k * (18 / 24)) : null)
   let gold14k =
     indianRates?.gold?.purity_585 ?? (gold24k ? roundCurrency(gold24k * (14 / 24)) : null)
   let silver999 = dailyRates?.silverRate ?? indianRates?.silver?.purity_999 ?? null
@@ -631,8 +673,8 @@ export function resolveActiveValuationRates(options: {
   let goldSourceLabel = "IBJA National Benchmark"
   let silverSourceLabel = "IBJA National Benchmark"
   let sourceDescription = "IBJA National Benchmark (TrackLivePrice)"
-  let effectiveDate = indianRates?.effective_date ?? null
-  let updatedAt = indianRates?.retrieved_at ?? null
+  let effectiveDate = indianRates?.effective_date ?? dailyMetadata?.effectiveDate ?? null
+  let updatedAt = indianRates?.retrieved_at ?? dailyMetadata?.updatedAt ?? null
 
   if (valuationSource === "IBJA_MANUAL") {
     if (manualOverride) {
@@ -657,6 +699,7 @@ export function resolveActiveValuationRates(options: {
     }
   } else if (valuationSource === "SRINAGAR_LOCAL") {
     const descParts: string[] = []
+    let srinagarEffectiveDate: string | null = null
     if (srinagarGoldQuote) {
       const carat = METAL_PURITY_CODE_CARAT_MAP[srinagarGoldQuote.purity] ?? 24
       gold24k = normalizeBuyBackRateTo24k(srinagarGoldQuote.buyBackRate, srinagarGoldQuote.purity)
@@ -674,7 +717,7 @@ export function resolveActiveValuationRates(options: {
           : roundCurrency(gold24k * (14 / 24))
       goldStatus = "MANUAL"
       goldSourceLabel = `Local Resale · ${srinagarGoldQuote.jewellerName}`
-      effectiveDate = srinagarGoldQuote.verifiedAt
+      srinagarEffectiveDate = srinagarGoldQuote.verifiedAt
       descParts.push(
         `Srinagar Local Resale Quote (${srinagarGoldQuote.jewellerName} • ₹${srinagarGoldQuote.buyBackRate.toLocaleString("en-IN")}/g • Verified ${srinagarGoldQuote.verifiedAt})`
       )
@@ -686,12 +729,23 @@ export function resolveActiveValuationRates(options: {
       )
       silverStatus = "MANUAL"
       silverSourceLabel = `Local Resale · ${srinagarSilverQuote.jewellerName}`
-      effectiveDate = effectiveDate || srinagarSilverQuote.verifiedAt
+      if (!srinagarEffectiveDate) {
+        srinagarEffectiveDate = srinagarSilverQuote.verifiedAt
+      }
       descParts.push(
-        `Silver (${srinagarSilverQuote.jewellerName} • ₹${srinagarSilverQuote.buyBackRate.toLocaleString("en-IN")}/g)`
+        `Silver (${srinagarSilverQuote.jewellerName} • ₹${srinagarSilverQuote.buyBackRate.toLocaleString("en-IN")}/g • Verified ${srinagarSilverQuote.verifiedAt})`
       )
     }
+    if (srinagarEffectiveDate) {
+      effectiveDate = srinagarEffectiveDate
+      updatedAt = null
+    }
     if (descParts.length > 0) {
+      if (srinagarGoldQuote && !srinagarSilverQuote) {
+        descParts.push("Silver: IBJA Benchmark")
+      } else if (!srinagarGoldQuote && srinagarSilverQuote) {
+        descParts.push("Gold: IBJA Benchmark")
+      }
       sourceDescription = descParts.join(" | ")
     }
   }
@@ -791,19 +845,34 @@ export async function fetchHawlRecords(userId: string): Promise<ZakatHawlRecordR
 // 6. Live Zakat Engine Evaluation Orchestrator (With Valuation Source Transparency)
 // ----------------------------------------------------------------------------
 
+export interface EvaluateLiveZakatPreloadedData {
+  entries?: ZakatWealthEntryRow[]
+  settings?: ZakatUserSettingsRow | null
+  dailyRates?: DailyMetalRatesResult
+  dailyMetadata?: DailyMetalRatesMetadata | null
+  indianRates?: IndianBullionRatesResponse | null
+}
+
 export async function evaluateLiveUserZakat(
   userId: string,
   evaluationDate?: string,
   valuationSource?: ValuationSourceMode,
-  activeSrinagarRateId?: string
+  activeSrinagarRateId?: string,
+  preloaded?: EvaluateLiveZakatPreloadedData
 ): Promise<ZakatEvaluationOutput> {
   const evalDate = evaluationDate ?? new Date().toISOString().split("T")[0]
   const chosenSource = valuationSource ?? getValuationSourcePreference()
 
+  // When evaluationDate is omitted (live dashboard mode), query latest rates without restricting strictly to today's date
+  // so morning/weekend/holiday sessions fall back to the most recent cached benchmark instead of returning UNAVAILABLE.
   const [entriesRows, settingsRow, rates] = await Promise.all([
-    fetchWealthEntries(userId),
-    fetchUserSettings(userId),
-    fetchDailyMetalRates(evalDate),
+    preloaded?.entries ? Promise.resolve(preloaded.entries) : fetchWealthEntries(userId),
+    preloaded && preloaded.settings !== undefined
+      ? Promise.resolve(preloaded.settings)
+      : fetchUserSettings(userId),
+    preloaded?.dailyRates
+      ? Promise.resolve(preloaded.dailyRates)
+      : fetchDailyMetalRates(evaluationDate),
   ])
 
   const manualOverride =
@@ -816,15 +885,28 @@ export async function evaluateLiveUserZakat(
   const activeRates = resolveActiveValuationRates({
     valuationSource: chosenSource,
     dailyRates: rates,
+    dailyMetadata: preloaded?.dailyMetadata,
+    indianRates: preloaded?.indianRates,
     manualOverride,
     srinagarGoldQuote: srinagarQuotes.gold,
     srinagarSilverQuote: srinagarQuotes.silver,
   })
 
-  // Only pass explicit purity schedules when manual/local purity overrides differ from pure 24K proportionality
+  const hasExplicitBenchmarkPurities = Boolean(
+    chosenSource === "IBJA_BENCHMARK" &&
+      (preloaded?.indianRates?.gold?.purity_916 ||
+        preloaded?.indianRates?.gold?.purity_750 ||
+        preloaded?.indianRates?.gold?.purity_585 ||
+        preloaded?.dailyMetadata?.gold22kRate ||
+        preloaded?.dailyMetadata?.gold18kRate)
+  )
+
+  // Pass explicit purity schedules when manual/local overrides exist OR explicit IBJA hallmark rates are present
   const goldPurityRates: MetalPurityRates | null =
     activeRates.gold24k &&
-    (chosenSource === "IBJA_MANUAL" || chosenSource === "SRINAGAR_LOCAL")
+    (chosenSource === "IBJA_MANUAL" ||
+      chosenSource === "SRINAGAR_LOCAL" ||
+      hasExplicitBenchmarkPurities)
       ? {
           rate24k: activeRates.gold24k,
           rate22k: activeRates.gold22k,

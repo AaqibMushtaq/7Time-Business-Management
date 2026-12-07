@@ -46,6 +46,26 @@ const BASE_ENTRY_TYPE_OPTIONS: { label: string; value: WealthEntryType }[] = [
   { label: "Expense (Personal Outflow)", value: "EXPENSE" },
 ]
 
+function isLiabilityCategory(category: WealthAssetCategory): boolean {
+  return category === "LIABILITIES_IMMEDIATE" || category === "LIABILITIES_LONG_TERM"
+}
+
+function getCompatibleEntryTypes(
+  category: WealthAssetCategory,
+  editingEntryType?: WealthEntryType
+): WealthEntryType[] {
+  const base: WealthEntryType[] = isLiabilityCategory(category)
+    ? ["LIABILITY_INCURRED", "LIABILITY_SETTLED"]
+    : category === "PERSONAL_EXPENSE"
+    ? ["EXPENSE"]
+    : ["ACQUIRED", "VALUATION_ADJUSTMENT", "EXPENSE"]
+
+  if (editingEntryType === "CORRECTION" && !base.includes("CORRECTION")) {
+    return [...base, "CORRECTION"]
+  }
+  return base
+}
+
 const GOLD_PURITY_PRESETS = ["24", "22", "18", "14"]
 const SILVER_PURITY_PRESETS = ["24", "22.2", "19.2"]
 
@@ -146,13 +166,13 @@ function AddEntryModalContent({
   const metalSourceLabel =
     category === "GOLD" ? activeRates?.goldSourceLabel : category === "SILVER" ? activeRates?.silverSourceLabel : null
 
-  const entryTypeOptions =
-    entryToEdit?.entry_type === "CORRECTION"
-      ? [
-          ...BASE_ENTRY_TYPE_OPTIONS,
-          { label: "Audit Correction", value: "CORRECTION" as WealthEntryType },
-        ]
-      : BASE_ENTRY_TYPE_OPTIONS
+  const compatibleEntryTypes = getCompatibleEntryTypes(category, entryToEdit?.entry_type)
+  const entryTypeOptions = [
+    ...BASE_ENTRY_TYPE_OPTIONS,
+    ...(entryToEdit?.entry_type === "CORRECTION"
+      ? [{ label: "Audit Correction", value: "CORRECTION" as WealthEntryType }]
+      : []),
+  ].filter((opt) => compatibleEntryTypes.includes(opt.value))
 
   const mutation = useMutation({
     mutationFn: async (
@@ -189,6 +209,12 @@ function AddEntryModalContent({
   function handleCategoryChange(nextCategory: WealthAssetCategory) {
     setCategory(nextCategory)
     setError(null)
+
+    const nextCompatible = getCompatibleEntryTypes(nextCategory, entryToEdit?.entry_type)
+    if (!nextCompatible.includes(entryType)) {
+      setEntryType(nextCompatible[0])
+    }
+
     if (nextCategory === "SILVER" && GOLD_PURITY_PRESETS.includes(purityPreset) && purityPreset !== "24") {
       setPurityPreset("24")
       setCustomCarat("24")
@@ -218,6 +244,11 @@ function AddEntryModalContent({
       return
     }
 
+    if (!getCompatibleEntryTypes(category, entryToEdit?.entry_type).includes(entryType)) {
+      setError(`Entry type '${entryType}' is incompatible with category '${category.replace(/_/g, " ")}'.`)
+      return
+    }
+
     if (isMetal) {
       if (parsedWeightNum === null || parsedWeightNum <= 0) {
         setError("Metal weight must be a positive number in grams.")
@@ -236,12 +267,29 @@ function AddEntryModalContent({
         return
       }
 
-      const persistedAmount =
-        derivedMetalValuation ??
-        parsedRefCost ??
-        (isEditMode && entryToEdit && Number(entryToEdit.amount_inr) > 0
-          ? Number(entryToEdit.amount_inr)
-          : null)
+      // Preserve existing DB amount_inr on pure metadata-only edits of metal entries so rate movement
+      // does not trigger unnecessary row replacement when only description/notes/source changed.
+      const initialRefStr = entryToEdit ? String(Math.abs(entryToEdit.amount_inr)) : ""
+      const isPureMetadataEditOnMetal = Boolean(
+        isEditMode &&
+          entryToEdit &&
+          entryDate === entryToEdit.entry_date &&
+          entryType === entryToEdit.entry_type &&
+          category === entryToEdit.category &&
+          parsedWeightNum === Math.abs(entryToEdit.quantity ?? 0) &&
+          resolvedCaratNum === (entryToEdit.purity_carat ?? 24) &&
+          referenceCostInr === initialRefStr
+      )
+
+      const persistedAmount = isPureMetadataEditOnMetal && entryToEdit
+        ? Math.abs(Number(entryToEdit.amount_inr))
+        : parsedRefCost !== null && referenceCostInr !== initialRefStr
+        ? parsedRefCost
+        : derivedMetalValuation ??
+          parsedRefCost ??
+          (isEditMode && entryToEdit && Number(entryToEdit.amount_inr) > 0
+            ? Number(entryToEdit.amount_inr)
+            : null)
 
       if (persistedAmount === null || persistedAmount <= 0) {
         setError(

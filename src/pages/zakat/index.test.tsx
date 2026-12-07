@@ -21,6 +21,7 @@ vi.mock("@/services/zakatService", async (importOriginal) => {
     fetchWealthEntries: vi.fn(),
     fetchUserSettings: vi.fn(),
     fetchDailyMetalRates: vi.fn(),
+    fetchDailyMetalRatesMetadata: vi.fn().mockResolvedValue(null),
     fetchIndianBullionRates: vi.fn().mockResolvedValue({
       gold999: { purity: "24k", purity_carat: 24, rate: 8000.0, session: "PM", unit: "INR_PER_GRAM", effective_date: "2026-10-30" },
       gold916: { purity: "22k", purity_carat: 22, rate: 7333.3, session: "PM", unit: "INR_PER_GRAM", effective_date: "2026-10-30" },
@@ -819,6 +820,130 @@ describe("ZakatPage Component", () => {
     ).toBeDefined()
     expect(screen.getByText(/2024-09-15 → 2025-09-04/)).toBeDefined()
     expect(screen.getByText(/Zakat Due: ₹5,500/)).toBeDefined()
+  })
+
+  it("auto-switches entryType to LIABILITY_INCURRED when Immediate Debt category is chosen so debts are never ignored", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByText("Add Wealth Entry"))
+
+    const categorySelect = screen.getByLabelText(/Asset \/ Debt Category/i) as HTMLSelectElement
+    const entryTypeSelect = screen.getByLabelText(/Entry Type/i) as HTMLSelectElement
+    expect(entryTypeSelect.value).toBe("ACQUIRED")
+
+    fireEvent.change(categorySelect, { target: { value: "LIABILITIES_IMMEDIATE" } })
+    expect(entryTypeSelect.value).toBe("LIABILITY_INCURRED")
+
+    fireEvent.change(categorySelect, { target: { value: "CASH" } })
+    expect(entryTypeSelect.value).toBe("ACQUIRED")
+  })
+
+  it("preserves original amount_inr during metadata-only edits on GOLD entries so live rate drift does not force financial replacement", async () => {
+    const goldEntry: ZakatWealthEntryRow = {
+      ...mockEntries[1],
+      id: "gold-meta-1",
+      entry_type: "ACQUIRED",
+      linked_entry_id: null,
+      amount_inr: 50000, // original recorded cost when gold was lower
+      quantity: 9.375,
+      purity_carat: 24,
+      description: "Old gold coin description",
+    }
+
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue([goldEntry])
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+    vi.mocked(zakatService.updateOrdinaryEntry).mockResolvedValue({
+      ...goldEntry,
+      description: "Updated coin description",
+    })
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const editBtn = await screen.findByRole("button", { name: "Edit entry" })
+    fireEvent.click(editBtn)
+
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: "Updated coin description" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }))
+
+    await waitFor(() => {
+      expect(zakatService.updateOrdinaryEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updates: expect.objectContaining({
+            amount_inr: 50000,
+            description: "Updated coin description",
+          }),
+        })
+      )
+    })
+  })
+
+  it("renders accurate Hawl status labels for PROVISIONAL_TRACKING and HAWL_COMPLETED_EXEMPT and handles empty filter recovery", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue({
+      ...mockEvaluation,
+      hawlStatus: "PROVISIONAL_TRACKING",
+      daysRemainingInHawl: 42,
+      estimatedZakatDue: 0,
+    })
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText("42 Days Left")).toBeDefined()
+    expect(screen.getByText(/· Provisional/)).toBeDefined()
+
+    // Filter to a category without entries -> renders filter-specific empty state with reset button
+    fireEvent.click(screen.getByText("LIABILITIES LONG TERM"))
+    expect(await screen.findByText("No Entries in LIABILITIES LONG TERM")).toBeDefined()
+    fireEvent.click(screen.getByText(/Show All Entries/i))
+    expect(await screen.findByText("October Salary Savings")).toBeDefined()
+  })
+
+  it("displays deletion errors inside ConfirmDialog when database delete is rejected", async () => {
+    vi.mocked(zakatService.fetchWealthEntries).mockResolvedValue(mockEntries)
+    vi.mocked(zakatService.fetchUserSettings).mockResolvedValue(mockSettings)
+    vi.mocked(zakatService.fetchDailyMetalRates).mockResolvedValue(mockRates)
+    vi.mocked(zakatService.evaluateLiveUserZakat).mockResolvedValue(mockEvaluation)
+    vi.mocked(zakatService.deleteOrdinaryEntry).mockRejectedValue(
+      new Error("Referenced by dependent audit correction")
+    )
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ZakatPage />
+      </QueryClientProvider>
+    )
+
+    const deleteButtons = await screen.findAllByRole("button", { name: "Delete entry" })
+    fireEvent.click(deleteButtons[0])
+
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Delete" }))
+
+    expect(
+      await screen.findByText(/Referenced by dependent audit correction/i)
+    ).toBeDefined()
   })
 })
 

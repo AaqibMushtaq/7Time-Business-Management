@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   applyManualMetalRates,
   getManualMetalRateOverride,
+  getValuationSourcePreference,
 } from "@/services/zakatService"
 import type { ActiveMetalValuationRates } from "@/types/zakat"
 import { Button } from "@/components/ui/button"
@@ -36,13 +37,28 @@ function ManualIbjaModalContent({
 }: Omit<ManualIbjaModalProps, "isOpen">) {
   const queryClient = useQueryClient()
   const existingManual = getManualMetalRateOverride()
+  const preferManualDefaults = getValuationSourcePreference() === "IBJA_MANUAL"
 
-  const initGold24k = existingManual?.gold999 ?? activeRates?.gold24k ?? 14005.4
+  const initGold24k =
+    (preferManualDefaults ? existingManual?.gold999 : null) ??
+    activeRates?.gold24k ??
+    existingManual?.gold999 ??
+    14005.4
   const initGold22k =
-    existingManual?.gold916 ?? activeRates?.gold22k ?? Math.round(initGold24k * (22 / 24) * 100) / 100
+    (preferManualDefaults ? existingManual?.gold916 : null) ??
+    activeRates?.gold22k ??
+    existingManual?.gold916 ??
+    Math.round(initGold24k * (22 / 24) * 100) / 100
   const initGold18k =
-    existingManual?.gold750 ?? activeRates?.gold18k ?? Math.round(initGold24k * (18 / 24) * 100) / 100
-  const initSilver = existingManual?.silver999 ?? activeRates?.silver999 ?? 181.34
+    (preferManualDefaults ? existingManual?.gold750 : null) ??
+    activeRates?.gold18k ??
+    existingManual?.gold750 ??
+    Math.round(initGold24k * (18 / 24) * 100) / 100
+  const initSilver =
+    (preferManualDefaults ? existingManual?.silver999 : null) ??
+    activeRates?.silver999 ??
+    existingManual?.silver999 ??
+    181.34
 
   const [inputMode, setInputMode] = useState<"PER_GRAM" | "IBJA_BOARD">("PER_GRAM")
   const [date, setDate] = useState(
