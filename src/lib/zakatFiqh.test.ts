@@ -1560,6 +1560,54 @@ describe("Hanafi Zakat Calculation Engine — Defect Remediation & Verification"
         expect(updatedEval.balances.goldValuation).toBe(206000)
         expect(updatedEval.estimatedZakatDue).toBe(roundCurrency(206000 * 0.025))
       })
+
+      it("handles VALUATION_ADJUSTMENT on strong receivables and EXPENSE write-offs on doubtful receivables", () => {
+        const balances = calculateAssetBalances(
+          [
+            {
+              id: "rs-1",
+              entryDate: "2026-01-01",
+              entryType: "ACQUIRED",
+              category: "RECEIVABLES_STRONG",
+              source: "Customer",
+              amountInr: 40000,
+              description: "Invoice 1",
+            },
+            {
+              id: "rs-adj",
+              entryDate: "2026-02-01",
+              entryType: "VALUATION_ADJUSTMENT",
+              category: "RECEIVABLES_STRONG",
+              source: "Revision",
+              amountInr: 10000,
+              description: "Confirmed receivable upward revision",
+            },
+            {
+              id: "rd-1",
+              entryDate: "2026-01-01",
+              entryType: "ACQUIRED",
+              category: "RECEIVABLES_DOUBTFUL",
+              source: "Legacy",
+              amountInr: 30000,
+              description: "Bad debt",
+            },
+            {
+              id: "rd-writeoff",
+              entryDate: "2026-02-01",
+              entryType: "EXPENSE",
+              category: "RECEIVABLES_DOUBTFUL",
+              source: "Writeoff",
+              amountInr: 12000,
+              description: "Partial doubtful debt settled",
+            },
+          ],
+          "2026-03-01"
+        )
+
+        expect(balances.strongReceivables).toBe(50000)
+        expect(balances.excludedDoubtfulReceivables).toBe(18000)
+        expect(balances.totalEligibleAssets).toBe(50000)
+      })
     })
   })
 })

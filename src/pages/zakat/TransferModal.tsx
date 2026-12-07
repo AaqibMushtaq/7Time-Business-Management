@@ -222,6 +222,7 @@ function TransferModalContent({
       sourceCategory,
       destCategory,
       amountInr: roundCurrency(numAmount),
+      source: entryToEdit?.source || "Asset Conversion",
       description: description.trim() || `Transfer from ${sourceCategory} to ${destCategory}`,
       sourceQuantity: numSourceQuantity,
       sourcePurityCarat: numSourcePurity,

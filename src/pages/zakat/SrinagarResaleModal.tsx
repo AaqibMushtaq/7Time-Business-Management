@@ -46,7 +46,7 @@ function SrinagarResaleModalContent({
   const [editingQuoteId, setEditingQuoteId] = useState<string | null>(null)
   const [jewellerName, setJewellerName] = useState("Hari Singh High Street Jewellers")
   const [metal, setMetal] = useState<"GOLD" | "SILVER">("GOLD")
-  const [purity, setPurity] = useState<"999" | "995" | "916" | "750" | "585">("916")
+  const [purity, setPurity] = useState<"999" | "995" | "916" | "750" | "585" | "925">("916")
   const [buyBackRate, setBuyBackRate] = useState("11800")
   const [verifiedAt, setVerifiedAt] = useState(() => new Date().toISOString().split("T")[0])
   const [enteredBy, setEnteredBy] = useState("Aaqib")
@@ -316,7 +316,7 @@ function SrinagarResaleModalContent({
                     id="srinagar-purity"
                     value={purity}
                     onChange={(e) =>
-                      setPurity(e.target.value as "999" | "995" | "916" | "750" | "585")
+                      setPurity(e.target.value as "999" | "995" | "916" | "750" | "585" | "925")
                     }
                     className="mt-1 w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                   >
@@ -330,11 +330,12 @@ function SrinagarResaleModalContent({
                     id="srinagar-purity"
                     value={purity}
                     onChange={(e) =>
-                      setPurity(e.target.value as "999" | "995" | "916" | "750" | "585")
+                      setPurity(e.target.value as "999" | "995" | "916" | "750" | "585" | "925")
                     }
                     className="mt-1 w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                   >
                     <option value="999">Silver 999 (Fine Silver)</option>
+                    <option value="925">Silver 925 (Sterling Silver)</option>
                   </select>
                 )}
               </div>

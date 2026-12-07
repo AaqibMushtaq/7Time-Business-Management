@@ -561,7 +561,7 @@ export function calculateAssetBalances(
       }
 
       case "RECEIVABLES_STRONG": {
-        if (entry.entryType === "ACQUIRED" || entry.entryType === "CORRECTION") {
+        if (entry.entryType === "ACQUIRED" || entry.entryType === "VALUATION_ADJUSTMENT" || entry.entryType === "CORRECTION") {
           strongReceivables += amt
         } else if (entry.entryType === "EXPENSE") {
           strongReceivables -= amt
@@ -574,7 +574,11 @@ export function calculateAssetBalances(
 
       case "RECEIVABLES_DOUBTFUL": {
         // Bad / doubtful debts are tracked for user awareness but EXCLUDED from Zakat-eligible wealth
-        excludedDoubtfulReceivables += amt
+        if (entry.entryType === "EXPENSE") {
+          excludedDoubtfulReceivables -= amt
+        } else {
+          excludedDoubtfulReceivables += amt
+        }
         break
       }
 
@@ -697,8 +701,8 @@ export function calculateAssetBalances(
     totalEligibleAssets,
     deductibleLiabilities: safeDeductibleLiabilities,
     netEligibleWealth,
-    nonDeductibleLiabilities: roundCurrency(nonDeductibleLiabilities),
-    excludedDoubtfulReceivables: roundCurrency(excludedDoubtfulReceivables),
+    nonDeductibleLiabilities: roundCurrency(Math.max(0, nonDeductibleLiabilities)),
+    excludedDoubtfulReceivables: roundCurrency(Math.max(0, excludedDoubtfulReceivables)),
     totalPureGoldGrams: safeGoldGrams,
     totalPureSilverGrams: safeSilverGrams,
   }

@@ -180,7 +180,7 @@ export interface SrinagarLocalRate {
   id: string
   jewellerName: string
   metal: "GOLD" | "SILVER"
-  purity: "999" | "995" | "916" | "750" | "585"
+  purity: "999" | "995" | "916" | "750" | "585" | "925"
   buyBackRate: number // INR per gram
   currency: "INR"
   unit: "g"
