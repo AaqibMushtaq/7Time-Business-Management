@@ -1,9 +1,9 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import type { AuthChangeEvent, User, Session } from "@supabase/supabase-js";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabase";
 import { AuthContext } from "./AuthContext";
-import type { UserProfile, Workspace, ModuleKey } from "@/types/auth";
+import type { UserProfile, Workspace, WorkspaceRole, ModuleKey } from "@/types/auth";
 import { formatPersonalWorkspaceName } from "@/lib/workspaceUtils";
 import { sanitizeAuthTokensFromUrl } from "./authUtils";
 
@@ -21,13 +21,6 @@ function clearWorkspaceStorage(userId?: string | null): void {
   }
 }
 
-const hasStoredSession =
-  typeof window !== "undefined" &&
-  typeof localStorage !== "undefined" &&
-  Object.keys(localStorage).some(
-    (k) => k.startsWith("sb-") && k.endsWith("-auth-token")
-  );
-
 const ALL_MODULES: ModuleKey[] = [
   "personal_ledger",
   "zakat_tracker",
@@ -38,6 +31,7 @@ const ALL_MODULES: ModuleKey[] = [
   "dealer_payments",
   "inventory",
   "wholesale_sales",
+  "shop_management",
   "deliveries",
   "reports",
   "ai_assistant",
@@ -51,18 +45,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [currentWorkspace, setCurrentWorkspace] = useState<Workspace | null>(null);
   const [entitlements, setEntitlements] = useState<Record<ModuleKey, boolean>>({} as Record<ModuleKey, boolean>);
+  const [entitlementsLoaded, setEntitlementsLoaded] = useState(false);
+  const [entitlementsError, setEntitlementsError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [loading, setLoading] = useState(hasStoredSession);
+  const [loading, setLoading] = useState<boolean>(true);
 
   const authSyncSeqRef = useRef(0);
   const activeUserIdRef = useRef<string | null>(null);
   const initialSessionSigRef = useRef<string | null>(null);
+  const entitlementsLoadedRef = useRef(false);
 
   const resetUserScopedData = useCallback(() => {
     setProfile(null);
     setWorkspaces([]);
     setCurrentWorkspace(null);
     setEntitlements({} as Record<ModuleKey, boolean>);
+    entitlementsLoadedRef.current = false;
+    setEntitlementsLoaded(false);
+    setEntitlementsError(null);
     setIsAdmin(false);
   }, []);
 
@@ -105,10 +105,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        setProfile(userProfile);
+        if (!profileErr) {
+          setProfile(userProfile);
+        }
 
         const isSuperAdmin = userProfile?.system_role === "SUPER_ADMIN";
-        setIsAdmin(isSuperAdmin);
+        if (!profileErr) {
+          setIsAdmin(isSuperAdmin);
+        }
 
         // 2. Fetch User Module Entitlements
         const { data: entData, error: entErr } = await supabase
@@ -118,27 +122,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (requestSeq !== authSyncSeqRef.current) return;
 
-        if (entErr) {
-          console.warn("Failed to fetch entitlements:", entErr.message);
-        }
+        if (entErr || profileErr) {
+          const msg = entErr?.message || profileErr?.message || "Failed to load permissions.";
+          console.warn("Failed to fetch entitlements:", msg);
+          setEntitlementsError(msg);
+          if (!entitlementsLoadedRef.current) {
+            setEntitlements({} as Record<ModuleKey, boolean>);
+          }
+        } else {
+          setEntitlementsError(null);
+          const entMap: Record<ModuleKey, boolean> = {} as Record<ModuleKey, boolean>;
 
-        const entMap: Record<ModuleKey, boolean> = {} as Record<ModuleKey, boolean>;
+          // Initialize all modules to false unless SUPER_ADMIN
+          for (const m of ALL_MODULES) {
+            entMap[m] = isSuperAdmin ? true : false;
+          }
 
-        // Initialize all modules to false
-        for (const m of ALL_MODULES) {
-          entMap[m] = isSuperAdmin ? true : false;
-        }
-
-        // Apply explicitly configured entitlements
-        if (Array.isArray(entData)) {
-          for (const item of entData) {
-            if (item.module_id) {
-              entMap[item.module_id as ModuleKey] = isSuperAdmin ? true : !!item.is_enabled;
+          // Apply explicitly configured entitlements
+          if (Array.isArray(entData)) {
+            for (const item of entData) {
+              if (item.module_id) {
+                entMap[item.module_id as ModuleKey] = isSuperAdmin ? true : !!item.is_enabled;
+              }
             }
           }
-        }
 
-        setEntitlements(entMap);
+          setEntitlements(entMap);
+          entitlementsLoadedRef.current = true;
+          setEntitlementsLoaded(true);
+        }
 
         // 3. Fetch Enrolled Workspaces
         const { data: memberData, error: memberErr } = await supabase
@@ -157,7 +169,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (Array.isArray(memberData)) {
           for (const m of memberData) {
             if (m.workspaces && typeof m.workspaces === "object") {
-              const ws = { ...(m.workspaces as unknown as Workspace) };
+              const ws: Workspace = {
+                ...(m.workspaces as unknown as Workspace),
+                role: (m.role as WorkspaceRole | undefined) ?? undefined,
+              };
               // Enforce global dynamic personal workspace naming synchronized with owner profile
               if (ws.workspace_type === "PERSONAL" && ws.owner_id === currentUser.id && userProfile) {
                 const authoritativeName = formatPersonalWorkspaceName(userProfile.full_name, currentUser.email);
@@ -258,6 +273,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const seq = ++authSyncSeqRef.current;
       setLoading(true);
+      if (userChanged || !activeUserIdRef.current) {
+        entitlementsLoadedRef.current = false;
+        setEntitlementsLoaded(false);
+        setEntitlementsError(null);
+      }
       setSession(nextSession);
       setUser(nextUser);
 
@@ -322,7 +342,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [workspaces, isAdmin, user?.id, queryClient]
   );
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     const currentUserId = activeUserIdRef.current || user?.id || null;
     try {
       await supabase.auth.signOut({ scope: "local" });
@@ -336,24 +356,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       resetAuthState();
       setLoading(false);
     }
-  };
+  }, [user?.id, queryClient, resetAuthState]);
+
+  const contextValue = useMemo(
+    () => ({
+      user,
+      session,
+      profile,
+      workspaces,
+      currentWorkspace,
+      entitlements,
+      entitlementsLoaded,
+      entitlementsError,
+      isAdmin,
+      loading,
+      signOut,
+      refreshProfile,
+      setCurrentWorkspace: handleSetCurrentWorkspace,
+    }),
+    [
+      user,
+      session,
+      profile,
+      workspaces,
+      currentWorkspace,
+      entitlements,
+      entitlementsLoaded,
+      entitlementsError,
+      isAdmin,
+      loading,
+      signOut,
+      refreshProfile,
+      handleSetCurrentWorkspace,
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        session,
-        profile,
-        workspaces,
-        currentWorkspace,
-        entitlements,
-        isAdmin,
-        loading,
-        signOut,
-        refreshProfile,
-        setCurrentWorkspace: handleSetCurrentWorkspace,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

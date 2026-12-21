@@ -10,6 +10,7 @@ export const BUSINESS_MODULES: ModuleKey[] = [
   "dealer_payments",
   "inventory",
   "wholesale_sales",
+  "shop_management",
   "deliveries",
   "reports",
 ]
@@ -31,9 +32,13 @@ export function useModuleAccess() {
   const auth = useAuth()
   const user = auth?.user ?? null
   const profile = auth?.profile ?? null
-  // In unauthenticated test environments where user is null, do not block on auth loading
-  const loading = user ? (auth?.loading ?? false) : false
+  const entitlementsError = auth?.entitlementsError ?? null
+  // Wait for auth session resolution & entitlement hydration when signed in; do not block unauthenticated test contexts
+  const loading = user
+    ? Boolean(auth?.loading || (auth?.entitlementsLoaded === false && !entitlementsError))
+    : false
   const entitlements = auth?.entitlements ?? EMPTY_ENTITLEMENTS
+  const refreshProfile = auth?.refreshProfile
 
   // Super Admin identification: strictly derived from verified auth/profile role
   const isAdmin = Boolean(
@@ -84,6 +89,7 @@ export function useModuleAccess() {
     if (hasModule("dealers")) return "/dealers"
     if (hasModule("purchases")) return "/purchases"
     if (hasModule("wholesale_sales")) return "/wholesale"
+    if (hasModule("shop_management")) return "/shop"
     if (hasModule("deliveries")) return "/general-deliveries"
     if (hasModule("reports")) return "/reports"
     if (hasModule("ai_assistant")) return "/assistant"
@@ -96,6 +102,8 @@ export function useModuleAccess() {
     isAdmin,
     loading,
     entitlements,
+    entitlementsError,
+    refreshProfile,
     hasModule,
     enabledModules,
     hasAnyModule,

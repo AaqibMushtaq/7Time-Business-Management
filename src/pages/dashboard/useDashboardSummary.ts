@@ -84,6 +84,10 @@ export function useDashboardSummary(options?: UseDashboardSummaryOptions) {
     selectedYear,
     selectedMonth,
     monthLabel,
+    shopPeriodRange: {
+      startDate: viewMode === "ALL_TIME" ? null : startDateStr,
+      endDate: viewMode === "ALL_TIME" ? null : endDateStr,
+    },
     data,
     isLoading: isQueryEnabled ? isLoading : false,
     isError: isQueryEnabled ? isError : false,

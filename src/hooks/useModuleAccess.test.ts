@@ -132,5 +132,28 @@ describe("useModuleAccess Hook", () => {
     expect(result.current.hasModule("purchases")).toBe(false)
     expect(result.current.hasModule("personal_ledger")).toBe(true)
   })
+
+  it("stops blocking loading when entitlementsError occurs before initial entitlementsLoaded completes", () => {
+    vi.spyOn(AuthHook, "useAuth").mockReturnValue({
+      user: { id: "user-err", email: "owner@7time.com" } as any,
+      profile: { id: "user-err", system_role: "USER", is_active: true } as any,
+      isAdmin: false,
+      loading: false,
+      entitlementsLoaded: false,
+      entitlementsError: "HTTP 500",
+      entitlements: {} as any,
+      workspaces: [],
+      currentWorkspace: null,
+      session: null,
+      signOut: vi.fn(),
+      refreshProfile: vi.fn(),
+      setCurrentWorkspace: vi.fn(),
+    })
+
+    const { result } = renderHook(() => useModuleAccess())
+
+    expect(result.current.loading).toBe(false)
+    expect(result.current.entitlementsError).toBe("HTTP 500")
+  })
 })
 

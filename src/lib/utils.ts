@@ -26,3 +26,25 @@ export function formatDate(date: string | Date | null | undefined): string {
     day: "numeric",
   }).format(d)
 }
+
+export function escapeCSV(val: unknown): string {
+  if (val === null || val === undefined) return '""'
+  const str = String(val).replace(/"/g, '""')
+  return `"${str}"`
+}
+
+export function downloadCSV(
+  filename: string,
+  csvContent: string,
+  dateSuffix: string = new Date().toISOString().split("T")[0]
+): void {
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.setAttribute("href", url)
+  link.setAttribute("download", `${filename}_${dateSuffix}.csv`)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL?.(url)
+}

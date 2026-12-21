@@ -1,0 +1,17 @@
+# Archived Legacy Migrations (Superseded / Unsafe to Replay Over Production)
+
+These migration files were preserved verbatim from repository history outside `supabase/migrations/` so Supabase CLI migration discovery (`supabase migration list`, `supabase db push`) does not attempt to replay them over newer live objects on project `haofuuvwciqsambgeqyn`.
+
+## Archived Files & Rationale
+
+1. **`20261101020000_security_functions_hardening.sql`**
+   - **Original Scope:** Hardened `public.has_workspace_access(UUID)` and `public.is_super_admin()`.
+   - **Why Superseded & Unsafe:** Granted `SUPER_ADMIN` unconditional `RETURN TRUE` in `has_workspace_access(UUID)` across **all** workspaces including `PERSONAL` workspaces. Superseded in production by remote version `20261202134835` (local `20261202134835_reconcile_security_functions_hardening.sql`, introduced in commit `05355b6` as `20261122000000`), which scopes `SUPER_ADMIN` bypass strictly to active `BUSINESS` workspaces. Replaying `20261101020000` would downgrade `PERSONAL` workspace privacy.
+
+2. **`20261101030000_workspace_integrity_and_rpc.sql`**
+   - **Original Scope:** Created `resolve_enterprise_workspace()`, `inherit_customer_workspace()`, `inherit_credit_workspace()`, `enforce_workspace_immutability()`, early `resolve_reseller_customer_workspace()`, and an earlier `record_customer_payment_with_allocations(...)` RPC across 15+ tables.
+   - **Why Superseded & Unsafe (Critical):** Never applied remotely (`get_advisors` confirms `resolve_enterprise_workspace`, `inherit_customer_workspace`, `inherit_credit_workspace`, and `enforce_workspace_immutability` do not exist remotely). Replaced sequentially by `20261101040000_delivery_workspace_resolution.sql`, `20261101050000_commercial_workspace_resolution.sql`, `20261110190000_allow_personal_contacts_in_business_workspaces.sql`, `20261123000000_create_auto_allocate_customer_payments_rpc.sql`, and `20261202000000_reconcile_allocation_integrity_and_acls.sql` (which explicitly dropped unattached `inherit_credit_workspace` and `enforce_workspace_immutability`). Replaying `20261101030000` would overwrite newer payment RPCs, revert `PERSONAL`-contact-in-`BUSINESS`-workspace support, and attach conflicting duplicate triggers.
+
+3. **`20261102170000_enforce_module_entitlements_rls.sql`**
+   - **Original Scope:** Added `public.has_module_access(text)`, `profiles.phone`, and per-module `_select`/`_modify` RLS policies across commercial, NAEEM, Personal Ledger, and `zakat_entries` tables.
+   - **Why Archived & Unsafe Verbatim:** Never applied in full remotely (`get_advisors` performance lints show `dealers`, `products`, `purchases`, and `dealer_payments` do not have the split `_select`/`_modify` policies on production). Its needed primitives were delivered safely via `20261103180000_personal_ledger_and_qarz_hasana.sql` (`has_module_access(text)`) and `20261111190000_add_profiles_phone.sql` (`profiles.phone`). Replaying `20261102170000` verbatim would restrict `customer_credits`, `reseller_payments`, and `customer_payment_allocations` exclusively to `personal_ledger` (breaking `wholesale_sales`/`resellers`), while its `zakat_entries_owner_access` block targets a non-existent table (`zakat_wealth_entries` is used instead). If database-layer module RLS on commercial tables is added later, author a clean forward migration accounting for all legitimate cross-module callers.

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from "react"
+import { useEffect, useState, useRef, useCallback, useMemo } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { supabase } from "@/lib/supabase"
 import { useAuth } from "@/components/auth/useAuth"
@@ -63,6 +63,8 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       return
     }
 
+    let isDisposed = false
+    let hasDisconnected = false
     const pendingKeys = pendingKeysRef.current
     const channelName = "realtime-7time-core-sync"
     const channel = supabase.channel(channelName)
@@ -119,14 +121,22 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       })
 
     channel.subscribe((status) => {
+      if (isDisposed) return
+
       if (status === "SUBSCRIBED") {
         setIsConnected(true)
+        if (hasDisconnected) {
+          hasDisconnected = false
+          refetchAll()
+        }
       } else if (status === "CLOSED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        hasDisconnected = true
         setIsConnected(false)
       }
     })
 
     return () => {
+      isDisposed = true
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
@@ -138,13 +148,16 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       }
       setIsConnected(false)
     }
-  }, [userId, scheduleInvalidation])
+  }, [userId, scheduleInvalidation, refetchAll])
 
-  const value = {
-    isConnected,
-    lastEventTime,
-    refetchAll,
-  }
+  const value = useMemo(
+    () => ({
+      isConnected,
+      lastEventTime,
+      refetchAll,
+    }),
+    [isConnected, lastEventTime, refetchAll]
+  )
 
   return (
     <RealtimeSyncContext.Provider value={value}>

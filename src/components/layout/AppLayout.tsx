@@ -19,9 +19,11 @@ import {
   X, 
   RefreshCw, 
   Sparkles, 
-  Calculator, 
   Coins,
-  UserCog
+  UserCog,
+  Store,
+  PackagePlus,
+  Handshake
 } from "lucide-react"
 import { Button } from "../ui/button"
 import { UpdateNotificationBanner } from "../common/UpdateNotificationBanner"
@@ -35,6 +37,7 @@ interface NavItemDef {
   icon: any
   module?: ModuleKey
   adminOnly?: boolean
+  isActiveMatch?: (pathname: string, search: string) => boolean
 }
 
 interface NavGroupDef {
@@ -51,27 +54,74 @@ const rawNavGroups: NavGroupDef[] = [
     ]
   },
   {
-    name: "Business",
+    name: "SHOP",
     items: [
-      { name: "Dealers", href: "/dealers", icon: Users, module: "dealers" },
-      { name: "Products", href: "/products", icon: Package, module: "products" },
-      { name: "Price Calculator", href: "/calculator", icon: Calculator, module: "price_calculator" },
-      { name: "Purchases", href: "/purchases", icon: ShoppingCart, module: "purchases" },
-      { name: "Dealer Payments", href: "/dealer-payments", icon: Wallet, module: "dealer_payments" },
-      { name: "Inventory", href: "/inventory", icon: Package, module: "inventory" },
+      {
+        name: "Shop Overview",
+        href: "/shop",
+        icon: Store,
+        module: "shop_management",
+        isActiveMatch: (pathname) => pathname === "/shop",
+      },
+      {
+        name: "Buy & Add Stock",
+        href: "/shop/purchases",
+        icon: PackagePlus,
+        module: "shop_management",
+        isActiveMatch: (pathname, search) =>
+          pathname === "/shop/purchases" && !search.toUpperCase().includes("VIEW=DEALERS"),
+      },
+      {
+        name: "Shop Inventory",
+        href: "/shop/inventory",
+        icon: Package,
+        module: "shop_management",
+      },
+      {
+        name: "Sales (Retail & Wholesale)",
+        href: "/shop/sales",
+        icon: ShoppingCart,
+        module: "shop_management",
+        isActiveMatch: (pathname, search) =>
+          pathname.startsWith("/shop/sales") &&
+          !pathname.startsWith("/shop/sales/customers") &&
+          !search.toUpperCase().includes("VIEW=CUSTOMERS"),
+      },
+      {
+        name: "Buying Dealers",
+        href: "/shop/buying-dealers",
+        icon: Users,
+        module: "shop_management",
+        isActiveMatch: (pathname, search) =>
+          pathname.startsWith("/shop/buying-dealers") ||
+          (pathname === "/shop/purchases" && search.toUpperCase().includes("VIEW=DEALERS")),
+      },
+      {
+        name: "Resell Dealers",
+        href: "/shop/resell-dealers",
+        icon: Handshake,
+        module: "shop_management",
+        isActiveMatch: (pathname, search) =>
+          pathname.startsWith("/shop/resell-dealers") ||
+          pathname.startsWith("/shop/customers") ||
+          pathname.startsWith("/shop/sales/customers") ||
+          (pathname.startsWith("/shop/sales") && search.toUpperCase().includes("VIEW=CUSTOMERS")),
+      },
+      {
+        name: "Expenses & Partners",
+        href: "/shop/expenses",
+        icon: Wallet,
+        module: "shop_management",
+        isActiveMatch: (pathname) =>
+          pathname.startsWith("/shop/expenses") || pathname.startsWith("/shop/investors"),
+      },
     ]
   },
   {
-    name: "PERSONAL LEDGER",
+    name: "PERSONAL",
     items: [
       { name: "Personal Ledger", href: "/local-customers", icon: Users, module: "personal_ledger" },
       { name: "Zakat Tracker", href: "/zakat", icon: Coins, module: "zakat_tracker" },
-    ]
-  },
-  {
-    name: "WHOLESALE",
-    items: [
-      { name: "Wholesale Sales", href: "/wholesale", icon: ShoppingCart, module: "wholesale_sales" },
     ]
   },
   {
@@ -105,10 +155,11 @@ interface SidebarContentProps {
   hasModule: (key: ModuleKey) => boolean
   signOut: () => Promise<void>
   pathname: string
+  search: string
   onClose: () => void
 }
 
-function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, onClose }: SidebarContentProps) {
+function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, search, onClose }: SidebarContentProps) {
   // Dynamically filter navigation groups based on active entitlements
   const filteredGroups = useMemo(() => {
     return rawNavGroups
@@ -127,6 +178,7 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
               hasModule("wholesale_sales") ||
               hasModule("dealer_payments") ||
               hasModule("inventory") ||
+              hasModule("shop_management") ||
               hasModule("deliveries")
             return hasCommercial
           }
@@ -179,8 +231,11 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
               )}
               <div className="space-y-0.5">
                 {group.items.map((item) => {
-                  const isActive = pathname === item.href || 
-                    (item.href !== "/" && pathname.startsWith(item.href))
+                  const isActive = item.isActiveMatch
+                    ? item.isActiveMatch(pathname, search)
+                    : item.href === "/" || item.href === "/shop"
+                      ? pathname === item.href
+                      : pathname === item.href || pathname.startsWith(item.href + "/")
 
                   return (
                     <Link
@@ -252,7 +307,8 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
   )
 }
 
-function getPageTitle(pathname: string): string {
+function getPageTitle(pathname: string, search = ""): string {
+  const viewParam = new URLSearchParams(search).get("view")?.toUpperCase() || ""
   if (pathname === "/") return "Executive Business Dashboard"
   if (pathname.startsWith("/assistant")) return "AI Assistant"
   if (pathname.startsWith("/dealers")) return "Dealers & Suppliers"
@@ -262,6 +318,25 @@ function getPageTitle(pathname: string): string {
   if (pathname.startsWith("/purchases")) return "Purchases Ledger"
   if (pathname.startsWith("/local-customers") || pathname.startsWith("/resellers") || pathname.startsWith("/personal-ledger")) return "Personal Ledger"
   if (pathname.startsWith("/wholesale")) return "Wholesale Sales"
+  if (pathname.startsWith("/shop")) {
+    if (pathname === "/shop") return "Shop Overview"
+    if (
+      pathname.startsWith("/shop/resell-dealers") ||
+      pathname.startsWith("/shop/sales/customers") ||
+      pathname.startsWith("/shop/customers") ||
+      (pathname.startsWith("/shop/sales") && viewParam === "CUSTOMERS")
+    ) {
+      return "Resell Dealers"
+    }
+    if (pathname.startsWith("/shop/buying-dealers") || (pathname.startsWith("/shop/purchases") && viewParam === "DEALERS")) {
+      return "Buying Dealers"
+    }
+    if (pathname.startsWith("/shop/sales")) return "Sales (Retail & Wholesale)"
+    if (pathname.startsWith("/shop/purchases")) return "Buy & Add Stock"
+    if (pathname.startsWith("/shop/inventory")) return "Shop Inventory"
+    if (pathname.startsWith("/shop/expenses") || pathname.startsWith("/shop/investors")) return "Expenses & Partners"
+    return "Shop Management"
+  }
   if (pathname.startsWith("/general-deliveries")) return "General Daily Delivery"
   if (pathname.startsWith("/naeem")) return "NAEEM Dedicated Route"
   if (pathname.startsWith("/reports")) return "Business Reports"
@@ -351,7 +426,8 @@ export function AppLayout() {
           isAdmin={isAdmin}
           hasModule={hasModule}
           signOut={signOut} 
-          pathname={location.pathname} 
+          pathname={location.pathname}
+          search={location.search}
           onClose={() => setIsMobileMenuOpen(false)} 
         />
       </aside>
@@ -365,7 +441,7 @@ export function AppLayout() {
         <header className="hidden lg:flex items-center justify-between h-16 px-6 bg-white/90 backdrop-blur-xs border-b border-slate-200/80 shrink-0 sticky top-0 z-30">
           <div className="flex items-center gap-4 min-w-0">
             <span className="text-sm font-bold text-slate-900 tracking-tight truncate">
-              {getPageTitle(location.pathname)}
+              {getPageTitle(location.pathname, location.search)}
             </span>
             <div className="h-4 w-px bg-slate-200 hidden md:block" />
             <WorkspaceSelector variant="header" />

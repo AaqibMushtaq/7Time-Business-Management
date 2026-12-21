@@ -26,89 +26,52 @@ describe("AppLayout Navigation Sidebar", () => {
     vi.clearAllMocks()
   })
 
-  it("renders Personal Ledger under the dedicated PERSONAL LEDGER section", () => {
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <AppLayout />
-      </MemoryRouter>
-    )
-
-    // Heading for PERSONAL LEDGER
-    const personalLedgerHeadings = screen.getAllByRole("heading", { name: /PERSONAL LEDGER/i })
-    expect(personalLedgerHeadings.length).toBeGreaterThan(0)
-
-    // Personal Ledger link is present with correct route
-    const personalLedgerLinks = screen.getAllByRole("link", { name: /Personal Ledger/i })
-    expect(personalLedgerLinks.length).toBeGreaterThan(0)
-    expect(personalLedgerLinks[0].getAttribute("href")).toBe("/local-customers")
-  })
-
-  it("renders Wholesale Sales under the WHOLESALE section separately from Local Customers", () => {
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <AppLayout />
-      </MemoryRouter>
-    )
-
-    // Heading for WHOLESALE
-    const wholesaleHeadings = screen.getAllByRole("heading", { name: /WHOLESALE/i })
-    expect(wholesaleHeadings.length).toBeGreaterThan(0)
-
-    // Wholesale Sales link is present with correct route
-    const wholesaleLinks = screen.getAllByRole("link", { name: /Wholesale Sales/i })
-    expect(wholesaleLinks.length).toBeGreaterThan(0)
-    expect(wholesaleLinks[0].getAttribute("href")).toBe("/wholesale")
-  })
-
-  it("confirms Local Customers and Wholesale Sales are segregated into separate sections", () => {
+  it("renders streamlined SHOP group links and PERSONAL group without duplicate legacy Business/WHOLESALE sidebar links", () => {
     const { container } = render(
-      <MemoryRouter initialEntries={["/"]}>
+      <MemoryRouter initialEntries={["/shop"]}>
         <AppLayout />
       </MemoryRouter>
     )
 
-    // Query all navigation group section headings
-    const sectionHeadings = Array.from(container.querySelectorAll("h3")).map(h => h.textContent?.trim())
-    expect(sectionHeadings).toContain("PERSONAL LEDGER")
-    expect(sectionHeadings).toContain("WHOLESALE")
+    const sectionHeadings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent?.trim())
+    expect(sectionHeadings).toContain("SHOP")
+    expect(sectionHeadings).toContain("PERSONAL")
+    expect(sectionHeadings).not.toContain("Business")
+    expect(sectionHeadings).not.toContain("WHOLESALE")
 
-    // Verify parent group structure: Local Customers must be under PERSONAL LEDGER, not WHOLESALE
-    const localCustLink = container.querySelector('a[href="/local-customers"]')
-    const localCustSectionHeading = localCustLink?.closest("div")?.parentElement?.querySelector("h3")?.textContent?.trim()
-    expect(localCustSectionHeading).toBe("PERSONAL LEDGER")
+    const expectedShopLinks: Array<[string, string]> = [
+      ["Shop Overview", "/shop"],
+      ["Buy & Add Stock", "/shop/purchases"],
+      ["Shop Inventory", "/shop/inventory"],
+      ["Sales (Retail & Wholesale)", "/shop/sales"],
+      ["Buying Dealers", "/shop/buying-dealers"],
+      ["Resell Dealers", "/shop/resell-dealers"],
+      ["Expenses & Partners", "/shop/expenses"],
+    ]
 
-    const wholesaleLink = container.querySelector('a[href="/wholesale"]')
-    const wholesaleSectionHeading = wholesaleLink?.closest("div")?.parentElement?.querySelector("h3")?.textContent?.trim()
-    expect(wholesaleSectionHeading).toBe("WHOLESALE")
-  })
+    for (const [label, href] of expectedShopLinks) {
+      const link = screen.getByRole("link", { name: label })
+      expect(link.getAttribute("href")).toBe(href)
+      expect(link.closest("div")?.parentElement?.querySelector("h3")?.textContent?.trim()).toBe("SHOP")
+    }
 
-  it("preserves other navigation categories and mobile drawer toggle", () => {
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <AppLayout />
-      </MemoryRouter>
-    )
+    const personalLedgerLink = screen.getByRole("link", { name: "Personal Ledger" })
+    expect(personalLedgerLink.getAttribute("href")).toBe("/local-customers")
+    expect(personalLedgerLink.closest("div")?.parentElement?.querySelector("h3")?.textContent?.trim()).toBe("PERSONAL")
 
-    // Business, Deliveries, REPORTS, SYSTEM remain intact
-    expect(screen.getByRole("heading", { name: /Business/i })).toBeDefined()
+    const zakatLink = screen.getByRole("link", { name: "Zakat Tracker" })
+    expect(zakatLink.getAttribute("href")).toBe("/zakat")
+    expect(zakatLink.closest("div")?.parentElement?.querySelector("h3")?.textContent?.trim()).toBe("PERSONAL")
+
+    // Duplicate legacy sidebar links remain hidden while Deliveries/REPORTS/SYSTEM remain intact
+    expect(screen.queryByRole("link", { name: "Wholesale Sales" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Price Calculator" })).not.toBeInTheDocument()
     expect(screen.getByRole("heading", { name: /Deliveries/i })).toBeDefined()
     expect(screen.getByRole("heading", { name: /REPORTS/i })).toBeDefined()
     expect(screen.getByRole("heading", { name: /SYSTEM/i })).toBeDefined()
-
-    // Price Calculator link is present with /calculator
-    const calcLinks = screen.getAllByRole("link", { name: /Price Calculator/i })
-    expect(calcLinks.length).toBeGreaterThan(0)
-    expect(calcLinks[0].getAttribute("href")).toBe("/calculator")
-
-    // Mobile menu toggle button
-    const mobileMenuBtn = screen.getByLabelText(/Open mobile navigation menu/i)
-    expect(mobileMenuBtn).toBeDefined()
-    expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("false")
-    fireEvent.click(mobileMenuBtn)
-    expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("true")
   })
 
-  it("closes mobile navigation drawer on Escape key and close button", () => {
+  it("supports mobile navigation drawer toggle, Escape close, and close button", () => {
     render(
       <MemoryRouter initialEntries={["/"]}>
         <AppLayout />
@@ -116,18 +79,43 @@ describe("AppLayout Navigation Sidebar", () => {
     )
 
     const mobileMenuBtn = screen.getByLabelText(/Open mobile navigation menu/i)
+    expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("false")
     fireEvent.click(mobileMenuBtn)
     expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("true")
 
-    // Press Escape
     fireEvent.keyDown(window, { key: "Escape" })
     expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("false")
 
-    // Reopen and click close button
     fireEvent.click(mobileMenuBtn)
     expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("true")
-    const closeBtn = screen.getByLabelText(/Close navigation menu/i)
-    fireEvent.click(closeBtn)
+    fireEvent.click(screen.getByLabelText(/Close navigation menu/i))
     expect(mobileMenuBtn.getAttribute("aria-expanded")).toBe("false")
+  })
+
+  it("displays clean Buying Dealers, Resell Dealers, and Buy & Add Stock header breadcrumbs", () => {
+    const first = render(
+      <MemoryRouter initialEntries={["/shop/buying-dealers"]}>
+        <AppLayout />
+      </MemoryRouter>
+    )
+    expect(screen.getAllByText("Buying Dealers").length).toBeGreaterThanOrEqual(2) // header + nav link
+    expect(screen.getByText("Buying Dealers", { selector: "header span" })).toBeInTheDocument()
+    first.unmount()
+
+    const queryView = render(
+      <MemoryRouter initialEntries={["/shop/purchases?view=DEALERS"]}>
+        <AppLayout />
+      </MemoryRouter>
+    )
+    expect(screen.getByText("Buying Dealers", { selector: "header span" })).toBeInTheDocument()
+    queryView.unmount()
+
+    const resellView = render(
+      <MemoryRouter initialEntries={["/shop/resell-dealers"]}>
+        <AppLayout />
+      </MemoryRouter>
+    )
+    expect(screen.getByText("Resell Dealers", { selector: "header span" })).toBeInTheDocument()
+    resellView.unmount()
   })
 })

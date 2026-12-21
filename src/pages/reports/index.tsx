@@ -3,10 +3,12 @@ import { supabase } from "@/lib/supabase"
 import { parseArithmeticExpression } from "@/lib/arithmeticParser"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Download, Database, ShoppingCart, Users, Truck, Package, Loader2, Lock } from "lucide-react"
+import { Download, Database, ShoppingCart, Users, Truck, Package, Loader2, Lock, Store } from "lucide-react"
 import { useModuleAccess } from "@/hooks/useModuleAccess"
 import { useAuth } from "@/components/auth/useAuth"
+import { getShopWorkspaceBundle, buildShopReportCSV } from "@/services/shopService"
 import type { ModuleKey } from "@/types/auth"
+import { downloadCSV, escapeCSV } from "@/lib/utils"
 
 const REPORT_MODULE_MAP: Record<string, ModuleKey[]> = {
   PERSONAL_LEDGER: ["personal_ledger"],
@@ -17,29 +19,18 @@ const REPORT_MODULE_MAP: Record<string, ModuleKey[]> = {
   DEALER_PAYMENTS: ["dealer_payments", "dealers"],
   GENERAL_DELIVERY: ["deliveries"],
   naeem_UNCLE: ["deliveries"],
-}
-
-function downloadCSV(filename: string, csvData: string) {
-  const blob = new Blob([csvData], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement("a")
-  link.setAttribute("href", url)
-  link.setAttribute("download", `${filename}_${new Date().toISOString().split('T')[0]}.csv`)
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-}
-
-function escapeCSV(val: any) {
-  if (val === null || val === undefined) return '""'
-  const str = String(val).replace(/"/g, '""')
-  return `"${str}"`
+  SHOP_SALES: ["shop_management"],
+  SHOP_PURCHASES: ["shop_management"],
+  SHOP_INVENTORY: ["shop_management"],
+  SHOP_EXPENSES: ["shop_management"],
+  SHOP_PROFIT_AND_CAPITAL: ["shop_management"],
 }
 
 export default function ReportsPage() {
   const { user, isAdmin, hasModule } = useModuleAccess()
   const { currentWorkspace } = useAuth()
   const [loading, setLoading] = useState<string | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   const canAccessReport = (reportId: string): boolean => {
     if (!user || isAdmin) return true
@@ -53,6 +44,7 @@ export default function ReportsPage() {
       return
     }
     setLoading(type)
+    setExportError(null)
     try {
       let data: any[] = []
       let csvContent = ""
@@ -144,11 +136,18 @@ export default function ReportsPage() {
           .concat(data.map(r => `${escapeCSV(r.id)},${escapeCSV(r.delivery_date)},${escapeCSV(r.route?.name)},${escapeCSV(r.standard_fare)},${escapeCSV(r.extra_charge)},${escapeCSV(r.final_fare)},${escapeCSV(r.cash_received)},${escapeCSV(r.payment_method)},${escapeCSV(r.balance)},${escapeCSV(r.status)},${escapeCSV(r.notes)}`))
           .join("\n")
       }
+      else if (type.startsWith("SHOP_")) {
+        if (!currentWorkspace?.id || currentWorkspace.workspace_type === "PERSONAL") {
+          throw new Error("Shop reports require an active Business workspace.")
+        }
+        const shopBundle = await getShopWorkspaceBundle(currentWorkspace.id)
+        csvContent = buildShopReportCSV(type as any, shopBundle)
+      }
 
       downloadCSV(`7TIME_${type}_REPORT`, csvContent)
     } catch (err) {
       console.error(err)
-      alert("Failed to export report.")
+      setExportError((err as Error)?.message || "Failed to export report.")
     } finally {
       setLoading(null)
     }
@@ -163,6 +162,11 @@ export default function ReportsPage() {
     { id: "DEALER_PAYMENTS", title: "Dealer Payment Report", desc: "Export all payments made to suppliers and dealers.", icon: Users, color: "text-[#92400E]", bg: "bg-[#FFF4D6]" },
     { id: "GENERAL_DELIVERY", title: "General Delivery Report", desc: "Export the daily general delivery & fuel expense ledger.", icon: Truck, color: "text-[#52627A]", bg: "bg-[#F1F4F8]" },
     { id: "naeem_UNCLE", title: "Naeem Uncle Report", desc: "Export Naeem Uncle delivery trips and records.", icon: Truck, color: "text-[#52627A]", bg: "bg-[#F1F4F8]" },
+    { id: "SHOP_SALES", title: "Shop Sales Report (Retail & Wholesale)", desc: "Export unified Shop retail & wholesale sales, costs, profit, and payments.", icon: Store, color: "text-[#2563EB]", bg: "bg-[#EAF2FD]" },
+    { id: "SHOP_PURCHASES", title: "Shop Purchases & Payables Report", desc: "Export Shop multi-product purchases and supplier payable statuses.", icon: Package, color: "text-[#52627A]", bg: "bg-[#F1F4F8]" },
+    { id: "SHOP_INVENTORY", title: "Shop Inventory Valuation Report", desc: "Export Shop stock quantities, unit costs, and asset values.", icon: Database, color: "text-[#087443]", bg: "bg-[#EAF7EF]" },
+    { id: "SHOP_EXPENSES", title: "Shop Operating Expenses Report", desc: "Export Shop expenses with dates, categories, and payment statuses.", icon: Store, color: "text-[#92400E]", bg: "bg-[#FFF4D6]" },
+    { id: "SHOP_PROFIT_AND_CAPITAL", title: "Shop Profit & 70/30 Partner Report", desc: "Export Shop gross/net profit, Aaqib 70% / Umar 30% share & capital summary.", icon: Store, color: "text-[#087443]", bg: "bg-[#EAF7EF]" },
   ]
 
   return (
@@ -171,6 +175,22 @@ export default function ReportsPage() {
         <h1 className="text-3xl font-extrabold tracking-tight text-[#172B4D]">Business Reports & Export</h1>
         <p className="text-sm text-[#52627A] mt-1">Export your business data to CSV for external analysis, accounting, or backup.</p>
       </div>
+
+      {exportError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs sm:text-sm text-amber-900 flex items-start justify-between gap-3"
+        >
+          <span>{exportError}</span>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="text-xs font-semibold text-amber-800 hover:underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {(() => {
         const visibleReports = reports.filter(r => canAccessReport(r.id))

@@ -45,35 +45,44 @@ export const ProductFiltersDrawer: React.FC<ProductFiltersDrawerProps> = ({
   // Local draft state for filters inside the drawer
   const [draft, setDraft] = useState<ProductFiltersState>(filters)
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen)
-  const [isRendered, setIsRendered] = useState(isOpen)
+  const [isClosing, setIsClosing] = useState(false)
   const [isVisible, setIsVisible] = useState(isOpen)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
 
-  // Sync draft and mount state during render when opening
+  // Sync draft and transition state during render when open prop changes
   if (isOpen !== prevIsOpen) {
     setPrevIsOpen(isOpen)
     if (isOpen) {
       setDraft(filters)
-      setIsRendered(true)
+      setIsClosing(false)
+    } else {
+      setIsClosing(true)
     }
   }
+
+  const shouldRender = isOpen || isClosing
 
   // Handle animation frames and closing timer
   useEffect(() => {
     if (isOpen) {
+      let frame2 = 0
       const frame1 = requestAnimationFrame(() => {
-        const frame2 = requestAnimationFrame(() => {
+        frame2 = requestAnimationFrame(() => {
           setIsVisible(true)
         })
-        return () => cancelAnimationFrame(frame2)
       })
-      return () => cancelAnimationFrame(frame1)
-    } else {
+      return () => {
+        cancelAnimationFrame(frame1)
+        if (frame2) cancelAnimationFrame(frame2)
+      }
+    }
+
+    if (isClosing) {
       const frame = requestAnimationFrame(() => {
         setIsVisible(false)
       })
       const timer = setTimeout(() => {
-        setIsRendered(false)
+        setIsClosing(false)
         triggerRef?.current?.focus()
       }, 280)
       return () => {
@@ -81,7 +90,7 @@ export const ProductFiltersDrawer: React.FC<ProductFiltersDrawerProps> = ({
         clearTimeout(timer)
       }
     }
-  }, [isOpen, triggerRef])
+  }, [isOpen, isClosing, triggerRef])
 
   // Lock body scroll while drawer is open
   useEffect(() => {
@@ -107,7 +116,7 @@ export const ProductFiltersDrawer: React.FC<ProductFiltersDrawerProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [isOpen, onClose])
 
-  if (!isRendered) return null
+  if (!shouldRender) return null
 
   // Calculate active filter count in draft
   const activeCount = [
@@ -182,7 +191,7 @@ export const ProductFiltersDrawer: React.FC<ProductFiltersDrawerProps> = ({
           /* Desktop / Tablet styles (>= 640px): Right-side Drawer */
           sm:inset-y-0 sm:right-0 sm:left-auto sm:bottom-auto sm:w-88 sm:max-w-[92vw] sm:max-h-none sm:h-full
           sm:rounded-none sm:rounded-l-2xl sm:border-l sm:border-t-0 sm:translate-y-0
-          sm:${isVisible ? "translate-x-0 opacity-100" : "translate-x-full opacity-0"}
+          ${isVisible ? "sm:translate-x-0 opacity-100" : "sm:translate-x-full opacity-0"}
         `}
       >
         {/* Mobile Drag Handle Pill */}

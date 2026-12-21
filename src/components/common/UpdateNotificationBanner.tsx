@@ -1,18 +1,27 @@
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { Sparkles, RefreshCw, X } from "lucide-react"
 import { checkForAppUpdate, forceAppReload } from "@/lib/versionManager"
+
+const UPDATE_CHECK_COOLDOWN_MS = 15_000
+const UPDATE_CHECK_INTERVAL_MS = 300_000
 
 export function UpdateNotificationBanner() {
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [latestVersion, setLatestVersion] = useState<string>("")
   const [isUpdating, setIsUpdating] = useState(false)
   const [isDismissed, setIsDismissed] = useState(false)
+  const lastCheckAtRef = useRef(0)
 
   const verifyUpdate = useCallback(async () => {
     // Prevent false update notifications during local development
     if (import.meta.env.DEV) {
       return
     }
+    const now = Date.now()
+    if (now - lastCheckAtRef.current < UPDATE_CHECK_COOLDOWN_MS) {
+      return
+    }
+    lastCheckAtRef.current = now
     try {
       const result = await checkForAppUpdate()
       if (result.hasUpdate) {
@@ -30,8 +39,8 @@ export function UpdateNotificationBanner() {
       verifyUpdate()
     }, 1500)
 
-    // Check periodically every 60 seconds
-    const interval = setInterval(verifyUpdate, 60_000)
+    // Check periodically every 5 minutes
+    const interval = setInterval(verifyUpdate, UPDATE_CHECK_INTERVAL_MS)
 
     // Check whenever user switches back to browser tab or wakes phone
     const handleVisibilityChange = () => {

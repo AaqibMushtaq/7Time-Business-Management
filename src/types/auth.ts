@@ -15,6 +15,7 @@ export type ModuleKey =
   | "dealer_payments"
   | "inventory"
   | "wholesale_sales"
+  | "shop_management"
   | "deliveries"
   | "reports"
   | "ai_assistant"
@@ -36,6 +37,7 @@ export interface Workspace {
   workspace_type: WorkspaceType
   owner_id: string
   is_active: boolean
+  role?: WorkspaceRole
   created_at?: string
   updated_at?: string
 }

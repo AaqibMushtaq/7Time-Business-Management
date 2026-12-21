@@ -18,7 +18,8 @@ export function Login() {
   const [error, setError] = useState<string | null>(null)
 
   if (user && !authLoading) {
-    const from = (location.state as any)?.from?.pathname || "/"
+    const fromLoc = (location.state as any)?.from
+    const from = fromLoc?.pathname ? `${fromLoc.pathname}${fromLoc.search || ""}` : "/"
     return <Navigate to={from} replace />
   }
 
