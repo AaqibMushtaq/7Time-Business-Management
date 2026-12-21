@@ -6,14 +6,20 @@ import { DashboardFilters } from "./DashboardFilters"
 import { BusinessSummaryGrid } from "./BusinessSummaryGrid"
 import { DashboardSkeleton } from "./DashboardSkeleton"
 import { useModuleAccess } from "@/hooks/useModuleAccess"
+import { useAuth } from "@/components/auth/useAuth"
+import { useShopWorkspaceBundle } from "@/hooks/useShopData"
 
 export default function DashboardPage() {
-  const { user, hasAnyModule, hasBusinessModules, getDefaultRoute, profile, loading } = useModuleAccess()
+  const { user, hasAnyModule, hasBusinessModules, hasModule, getDefaultRoute, profile, loading } = useModuleAccess()
+  const { currentWorkspace } = useAuth()
+  const canAccessShop =
+    hasModule("shop_management") && currentWorkspace?.workspace_type !== "PERSONAL"
 
   const {
     viewMode,
     setViewMode,
     monthLabel,
+    shopPeriodRange,
     data,
     isLoading,
     isError,
@@ -24,6 +30,25 @@ export default function DashboardPage() {
     handlePrevMonth,
     handleNextMonth,
   } = useDashboardSummary({ enabled: !loading && hasBusinessModules })
+
+  const {
+    data: shopBundle,
+    isLoading: isShopQueryLoading,
+    isFetching: isShopFetching,
+    invalidateShop,
+  } = useShopWorkspaceBundle({
+    enabled: !loading && canAccessShop && Boolean(currentWorkspace?.id),
+  })
+
+  const showShopLoadingSkeleton =
+    canAccessShop && Boolean(currentWorkspace?.id) && isShopQueryLoading && !shopBundle
+
+  const handleRefreshAll = () => {
+    refetch()
+    if (canAccessShop && currentWorkspace?.id) {
+      invalidateShop()
+    }
+  }
 
   // When loading in an authenticated session, show skeleton
   if (loading) {
@@ -65,8 +90,8 @@ export default function DashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
         <DashboardHeader
           isConnected={isConnected}
-          isFetching={isFetching}
-          onRefresh={refetch}
+          isFetching={isFetching || (canAccessShop && isShopFetching)}
+          onRefresh={handleRefreshAll}
         />
         <DashboardFilters
           viewMode={viewMode}
@@ -74,8 +99,8 @@ export default function DashboardPage() {
           monthLabel={monthLabel}
           onPrevMonth={handlePrevMonth}
           onNextMonth={handleNextMonth}
-          onRefresh={refetch}
-          isFetching={isFetching}
+          onRefresh={handleRefreshAll}
+          isFetching={isFetching || (canAccessShop && isShopFetching)}
         />
       </div>
 
@@ -91,7 +116,7 @@ export default function DashboardPage() {
           </p>
           <button
             type="button"
-            onClick={() => refetch()}
+            onClick={handleRefreshAll}
             className="inline-flex items-center gap-2 px-4 py-2 bg-rose-600 text-white text-xs sm:text-sm font-semibold rounded-xl hover:bg-rose-700 transition-colors shadow-xs cursor-pointer"
           >
             Try Again
@@ -104,10 +129,16 @@ export default function DashboardPage() {
         <DashboardSkeleton />
       )}
 
-      {/* PRIMARY OVERVIEW: Five Compact Business Summary Cards */}
+      {/* PRIMARY OVERVIEW: 2-Row Executive Summary Cards */}
       {!isError && data && (
         <section id="executive-summary-cards" aria-label="Executive Financial Overview">
-          <BusinessSummaryGrid data={data} />
+          <BusinessSummaryGrid
+            data={data}
+            shopBundle={shopBundle}
+            shopPeriodRange={shopPeriodRange}
+            showShopOverview={canAccessShop}
+            isShopLoading={showShopLoadingSkeleton}
+          />
         </section>
       )}
     </div>

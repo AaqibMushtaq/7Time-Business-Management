@@ -27,3 +27,5 @@ dist-ssr
 supabase/.temp/
 supabase/.branches/
 scratch/
+# Internal QA, security and database documentation
+docs/qa/

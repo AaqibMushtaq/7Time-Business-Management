@@ -315,17 +315,24 @@ export const getDashboardStats = async (
     targetMonth = cDate.getMonth() + 1
   }
 
-  // Fetch all required datasets concurrently to avoid sequential network waterfall
+  const isAllRange = range === "ALL"
+  const applyPeriodOrAll = (query: any, dateColumn: string) =>
+    isAllRange ? applyWs(query).limit(999999) : applyWs(applyDateFilter(query, dateColumn))
+
+  // Fetch all required datasets concurrently to avoid sequential network waterfall.
+  // When range === "ALL", reuse the single full-history query result for all-time balances
+  // instead of querying purchases, dealer_payments, wholesale_sales, reseller_payments,
+  // general_daily_records, and naeem_payments twice.
   const [
     settingsRes,
     inventoryRes,
     purchasesRes,
-    allPurchasesRes,
-    allDealerPaymentsRes,
+    rawAllPurchasesRes,
+    rawAllDealerPaymentsRes,
     dealerPaymentsRes,
     salesRes,
-    allSalesRes,
-    allResellerPaymentsRes,
+    rawAllSalesRes,
+    rawAllResellerPaymentsRes,
     resellerPaymentsRes,
     generalDelRes,
     naeemDelRes,
@@ -334,31 +341,50 @@ export const getDashboardStats = async (
     dealersMasterRes,
     resellersMasterRes,
     allCustomerCreditsRes,
-    allGeneralDelRes,
-    allNaeemPayRes
+    rawAllGeneralDelRes,
+    rawAllNaeemPayRes
   ] = await Promise.all([
     workspaceId
       ? supabase.from("app_settings").select("low_stock_threshold").eq("workspace_id", workspaceId).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
     applyWs(supabase.from("products").select("id, name, buying_cost, wholesale_price, stock_quantity")),
-    applyWs(applyDateFilter(supabase.from("purchases").select("id, total_amount, amount_paid, purchase_date, dealer_id, dealer:dealers(id, name)"), "purchase_date")),
-    applyWs(supabase.from("purchases").select("total_amount, amount_paid, dealer_id, purchase_date").limit(999999)),
-    applyWs(supabase.from("dealer_payments").select("amount, dealer_id, payment_date").limit(999999)),
-    applyWs(applyDateFilter(supabase.from("dealer_payments").select("id, amount, payment_date, dealer_id, dealer:dealers(name)"), "payment_date")),
-    applyWs(applyDateFilter(supabase.from("wholesale_sales").select("id, total_sale, amount_received, profit, quantity, buying_cost, sale_date, customer_id, customer:reseller_customers(id, name)"), "sale_date")),
-    applyWs(supabase.from("wholesale_sales").select("total_sale, amount_received, profit, quantity, buying_cost, customer_id, sale_date").limit(999999)),
-    applyWs(supabase.from("reseller_payments").select("amount, customer_id, payment_date").limit(999999)),
-    applyWs(applyDateFilter(supabase.from("reseller_payments").select("id, amount, payment_date, customer_id, customer:reseller_customers(name)"), "payment_date")),
-    applyWs(applyDateFilter(supabase.from("general_daily_records").select("id, record_date, fuel_expenses, entries:general_delivery_entries(amount, received_amount)"), "record_date")),
+    applyPeriodOrAll(supabase.from("purchases").select("id, total_amount, amount_paid, purchase_date, dealer_id, dealer:dealers(id, name)"), "purchase_date"),
+    isAllRange
+      ? Promise.resolve(null)
+      : applyWs(supabase.from("purchases").select("total_amount, amount_paid, dealer_id, purchase_date").limit(999999)),
+    isAllRange
+      ? Promise.resolve(null)
+      : applyWs(supabase.from("dealer_payments").select("amount, dealer_id, payment_date").limit(999999)),
+    applyPeriodOrAll(supabase.from("dealer_payments").select("id, amount, payment_date, dealer_id, dealer:dealers(name)"), "payment_date"),
+    applyPeriodOrAll(supabase.from("wholesale_sales").select("id, total_sale, amount_received, profit, quantity, buying_cost, sale_date, customer_id, customer:reseller_customers(id, name)"), "sale_date"),
+    isAllRange
+      ? Promise.resolve(null)
+      : applyWs(supabase.from("wholesale_sales").select("total_sale, amount_received, profit, quantity, buying_cost, customer_id, sale_date").limit(999999)),
+    isAllRange
+      ? Promise.resolve(null)
+      : applyWs(supabase.from("reseller_payments").select("amount, customer_id, payment_date").limit(999999)),
+    applyPeriodOrAll(supabase.from("reseller_payments").select("id, amount, payment_date, customer_id, customer:reseller_customers(name)"), "payment_date"),
+    applyPeriodOrAll(supabase.from("general_daily_records").select("id, record_date, fuel_expenses, entries:general_delivery_entries(amount, received_amount)"), "record_date"),
     applyWs(applyDateFilter(supabase.from("naeem_daily_records").select("final_fare, status, route_id, delivery_date"), "delivery_date")),
-    applyWs(applyDateFilter(supabase.from("naeem_payments").select("amount, payment_date"), "payment_date")),
+    applyPeriodOrAll(supabase.from("naeem_payments").select("amount, payment_date"), "payment_date"),
     getnaeemMonthlyBalance(targetYear, targetMonth, workspaceId).catch((): NaeemMonthlyBalanceResult => ({ opening_balance: 0, is_manual_override: false })),
     applyWs(supabase.from("dealers").select("id, name, opening_balance")),
     applyWs(supabase.from("reseller_customers").select("id, name, phone, opening_balance")),
     applyWs(supabase.from("customer_credits").select("id, customer_id, total_amount, amount_paid, balance, entry_type, funding_source, entry_date").limit(999999)),
-    applyWs(supabase.from("general_daily_records").select("id, record_date, fuel_expenses, entries:general_delivery_entries(amount, received_amount)").limit(999999)),
-    applyWs(supabase.from("naeem_payments").select("amount, payment_date").limit(999999))
+    isAllRange
+      ? Promise.resolve(null)
+      : applyWs(supabase.from("general_daily_records").select("id, record_date, fuel_expenses, entries:general_delivery_entries(amount, received_amount)").limit(999999)),
+    isAllRange
+      ? Promise.resolve(null)
+      : applyWs(supabase.from("naeem_payments").select("amount, payment_date").limit(999999))
   ])
+
+  const allPurchasesRes = isAllRange ? purchasesRes : rawAllPurchasesRes
+  const allDealerPaymentsRes = isAllRange ? dealerPaymentsRes : rawAllDealerPaymentsRes
+  const allSalesRes = isAllRange ? salesRes : rawAllSalesRes
+  const allResellerPaymentsRes = isAllRange ? resellerPaymentsRes : rawAllResellerPaymentsRes
+  const allGeneralDelRes = isAllRange ? generalDelRes : rawAllGeneralDelRes
+  const allNaeemPayRes = isAllRange ? naeemPayRes : rawAllNaeemPayRes
 
   if (settingsRes?.error) {
     throw new Error(`Failed to load workspace settings: ${settingsRes.error.message || settingsRes.error}`)

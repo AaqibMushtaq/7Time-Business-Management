@@ -10,6 +10,7 @@ import {
   FileText,
   Sparkles,
   Calculator,
+  Store,
 } from "lucide-react"
 
 export interface ModuleMeta {
@@ -83,6 +84,13 @@ export const MODULE_CATALOG: ModuleMeta[] = [
     category: "BUSINESS",
     description: "Wholesale customer billing, invoices & settlements.",
     icon: ShoppingCart,
+  },
+  {
+    id: "shop_management",
+    name: "Shop Management",
+    category: "BUSINESS",
+    description: "Unified Shop Retail & Wholesale sales, weighted-avg inventory, expenses & 70/30 investor profit.",
+    icon: Store,
   },
   {
     id: "deliveries",

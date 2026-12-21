@@ -33,7 +33,7 @@ export const DashboardHeader = memo(function DashboardHeader({
           />
         </div>
         <p className="text-[11px] text-slate-500 font-normal leading-tight hidden sm:block truncate mt-0.5">
-          Five clear business sections: Wholesale, Purchases, General Delivery, NAEEM, and Personal Ledger
+          Unified Shop overview alongside General Delivery, NAEEM Delivery, and Personal Ledger
         </p>
       </div>
     </div>

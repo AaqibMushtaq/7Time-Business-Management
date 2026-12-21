@@ -81,18 +81,13 @@ export default defineConfig({
             if (norm.includes('/@tanstack/')) {
               return 'vendor-query'
             }
-            // Shared styling & UI utilities (consolidated to eliminate tiny micro-chunks)
+            // Shared styling & UI utilities + Lucide icons (consolidated to eliminate 50+ micro-chunks)
             if (
-              norm.includes('/clsx/') || 
-              norm.includes('/tailwind-merge/') || 
-              norm.includes('/class-variance-authority/') ||
-              norm.includes('/@radix-ui/')
+              norm.includes('/clsx/') ||
+              norm.includes('/tailwind-merge/') ||
+              norm.includes('/lucide-react/')
             ) {
               return 'vendor-ui'
-            }
-            // Lucide icons: keep dynamic per route so entry chunks do not pay for all application icons
-            if (norm.includes('/lucide-react/')) {
-              return undefined
             }
             return undefined
           }

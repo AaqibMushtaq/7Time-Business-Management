@@ -215,5 +215,45 @@ describe("ModuleRouteGuard Component", () => {
 
     expect(screen.getByText("Accounts Admin Console")).toBeDefined()
   })
+
+  it("preserves the requested route and offers Retry when entitlement loading fails", () => {
+    const mockRefresh = vi.fn()
+    vi.spyOn(ModuleAccessHook, "useModuleAccess").mockReturnValue({
+      user: { id: "u1", email: "owner@7time.com" } as any,
+      profile: { id: "u1", is_active: true, system_role: "ADMIN" } as any,
+      isAdmin: false,
+      loading: false,
+      entitlements: {} as any,
+      entitlementsError: "Network timeout",
+      refreshProfile: mockRefresh,
+      hasModule: vi.fn().mockReturnValue(false),
+      enabledModules: [],
+      hasAnyModule: false,
+      hasBusinessModules: false,
+      hasPersonalModules: false,
+      getDefaultRoute: () => "/",
+    } as any)
+
+    render(
+      <MemoryRouter initialEntries={["/shop"]}>
+        <Routes>
+          <Route
+            path="/shop"
+            element={
+              <ModuleRouteGuard module="shop_management">
+                <div>Shop Dashboard</div>
+              </ModuleRouteGuard>
+            }
+          />
+          <Route path="/" element={<div>Main Dashboard</div>} />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText("Unable to Verify Module Permissions")).toBeDefined()
+    expect(screen.queryByText("Main Dashboard")).toBeNull()
+    screen.getByRole("button", { name: /Retry Permission Check/i }).click()
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+  })
 })
 

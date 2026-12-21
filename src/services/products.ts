@@ -11,9 +11,67 @@ export interface Product {
   retail_price?: number | null
   stock_quantity: number
   category?: string | null
+  image_url?: string | null
   created_at?: string
   dealer?: Dealer // For joined queries
   workspace_id?: string
+}
+
+const OPTIONAL_PRODUCT_COLUMNS = ["category", "image_url"] as const
+
+async function runProductWriteWithFallback<T extends Record<string, any>>(
+  payload: T,
+  execute: (sanitizedPayload: Record<string, any>) => Promise<{ data: any; error: any }>
+): Promise<Product> {
+  const initial = await execute(payload)
+  if (!initial.error) return initial.data
+
+  let currentPayload: Record<string, any> = { ...payload }
+  let lastError = initial.error
+
+  // Retry stripping optional columns that may be absent from the database schema cache, or coercing NOT NULL prices.
+  for (let attempt = 0; attempt < 4 && lastError; attempt++) {
+    const msg = String(lastError.message || "")
+    let changed = false
+
+    for (const col of OPTIONAL_PRODUCT_COLUMNS) {
+      if (col in currentPayload && msg.toLowerCase().includes(col)) {
+        const { [col]: _removed, ...rest } = currentPayload
+        currentPayload = rest
+        changed = true
+      }
+    }
+
+    if (
+      (msg.includes("wholesale_price") || msg.includes("retail_price")) &&
+      msg.includes("not-null")
+    ) {
+      if ("wholesale_price" in currentPayload && currentPayload.wholesale_price === null) {
+        currentPayload.wholesale_price = 0
+        changed = true
+      }
+      if ("retail_price" in currentPayload && currentPayload.retail_price === null) {
+        currentPayload.retail_price = 0
+        changed = true
+      }
+    }
+
+    if (!changed) break
+
+    const retry = await execute(currentPayload)
+    if (!retry.error) {
+      return {
+        ...retry.data,
+        ...(payload.category !== undefined ? { category: payload.category } : {}),
+        ...(payload.image_url !== undefined ? { image_url: payload.image_url } : {}),
+        ...(payload.wholesale_price !== undefined ? { wholesale_price: payload.wholesale_price } : {}),
+        ...(payload.retail_price !== undefined ? { retail_price: payload.retail_price } : {}),
+      }
+    }
+    lastError = retry.error
+  }
+
+  throw new Error(lastError.message)
 }
 
 export const getProducts = async (workspaceId?: string): Promise<Product[]> => {
@@ -36,84 +94,15 @@ export const getProducts = async (workspaceId?: string): Promise<Product[]> => {
 }
 
 export const createProduct = async (product: Omit<Product, "id" | "created_at" | "dealer">): Promise<Product> => {
-  const { data, error } = await supabase
-    .from("products")
-    .insert([product])
-    .select()
-    .single()
-
-  if (error) {
-    // If table lacks category column in schema cache, retry without category
-    if (error.message?.includes("category") && "category" in product) {
-      console.warn("Product schema lacks category column; retrying insert without category field.")
-      const { category: _c, ...rest } = product
-      const retry = await supabase.from("products").insert([rest]).select().single()
-      if (retry.error) throw new Error(retry.error.message)
-      return { ...retry.data, category: product.category || null }
-    }
-    // If table still enforces NOT NULL on wholesale_price or retail_price, retry with 0 fallback
-    if (
-      (error.message?.includes("wholesale_price") || error.message?.includes("retail_price")) &&
-      error.message?.includes("not-null")
-    ) {
-      console.warn("Product schema enforces NOT NULL on selling prices; retrying with 0 fallback.")
-      const sanitized = {
-        ...product,
-        wholesale_price: product.wholesale_price ?? 0,
-        retail_price: product.retail_price ?? 0,
-      }
-      const retry = await supabase.from("products").insert([sanitized]).select().single()
-      if (retry.error) throw new Error(retry.error.message)
-      return {
-        ...retry.data,
-        wholesale_price: product.wholesale_price ?? null,
-        retail_price: product.retail_price ?? null,
-      }
-    }
-    throw new Error(error.message)
-  }
-  return data
+  return runProductWriteWithFallback(product, async (sanitized) =>
+    supabase.from("products").insert([sanitized]).select().single()
+  )
 }
 
 export const updateProduct = async (id: string, product: Partial<Product>): Promise<Product> => {
-  const { data, error } = await supabase
-    .from("products")
-    .update(product)
-    .eq("id", id)
-    .select()
-    .single()
-
-  if (error) {
-    // If table lacks category column in schema cache, retry without category
-    if (error.message?.includes("category") && "category" in product) {
-      console.warn("Product schema lacks category column; retrying update without category field.")
-      const { category: _c, ...rest } = product
-      const retry = await supabase.from("products").update(rest).eq("id", id).select().single()
-      if (retry.error) throw new Error(retry.error.message)
-      return { ...retry.data, category: product.category || null }
-    }
-    // If table still enforces NOT NULL on wholesale_price or retail_price, retry with 0 fallback
-    if (
-      (error.message?.includes("wholesale_price") || error.message?.includes("retail_price")) &&
-      error.message?.includes("not-null")
-    ) {
-      console.warn("Product schema enforces NOT NULL on selling prices; retrying update with 0 fallback.")
-      const sanitized = {
-        ...product,
-        ...(product.wholesale_price === null ? { wholesale_price: 0 } : {}),
-        ...(product.retail_price === null ? { retail_price: 0 } : {}),
-      }
-      const retry = await supabase.from("products").update(sanitized).eq("id", id).select().single()
-      if (retry.error) throw new Error(retry.error.message)
-      return {
-        ...retry.data,
-        wholesale_price: product.wholesale_price !== undefined ? product.wholesale_price : retry.data.wholesale_price,
-        retail_price: product.retail_price !== undefined ? product.retail_price : retry.data.retail_price,
-      }
-    }
-    throw new Error(error.message)
-  }
-  return data
+  return runProductWriteWithFallback(product, async (sanitized) =>
+    supabase.from("products").update(sanitized).eq("id", id).select().single()
+  )
 }
 
 export interface ProductUsage {

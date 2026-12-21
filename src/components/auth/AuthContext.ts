@@ -9,6 +9,8 @@ export interface AuthContextType {
   workspaces: Workspace[];
   currentWorkspace: Workspace | null;
   entitlements: Record<ModuleKey, boolean>;
+  entitlementsLoaded?: boolean;
+  entitlementsError?: string | null;
   isAdmin: boolean;
   loading: boolean;
   signOut: () => Promise<void>;
@@ -23,6 +25,8 @@ export const AuthContext = createContext<AuthContextType>({
   workspaces: [],
   currentWorkspace: null,
   entitlements: {} as Record<ModuleKey, boolean>,
+  entitlementsLoaded: false,
+  entitlementsError: null,
   isAdmin: false,
   loading: true,
   signOut: async () => {},

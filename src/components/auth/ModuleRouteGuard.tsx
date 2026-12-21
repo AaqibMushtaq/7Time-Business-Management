@@ -12,7 +12,7 @@ interface ModuleRouteGuardProps {
 }
 
 export function ModuleRouteGuard({ module, adminOnly, children }: ModuleRouteGuardProps) {
-  const { hasModule, hasAnyModule, loading, getDefaultRoute, profile, isAdmin } = useModuleAccess()
+  const { hasModule, hasAnyModule, loading, getDefaultRoute, profile, isAdmin, entitlementsError, refreshProfile } = useModuleAccess()
 
   if (loading) {
     return (
@@ -21,6 +21,24 @@ export function ModuleRouteGuard({ module, adminOnly, children }: ModuleRouteGua
         <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
           Verifying Permissions...
         </span>
+      </div>
+    )
+  }
+
+  // Unavailable entitlement error state (preserve requested route & allow retry)
+  if (entitlementsError && !isAdmin) {
+    return (
+      <div className="max-w-md mx-auto my-16 p-6 bg-amber-50 border border-amber-200 rounded-2xl text-center space-y-4 shadow-xs">
+        <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-bold text-slate-900">Unable to Verify Module Permissions</h2>
+        <p className="text-xs text-slate-600">{entitlementsError}</p>
+        {refreshProfile && (
+          <Button variant="outline" size="sm" onClick={() => void refreshProfile()}>
+            Retry Permission Check
+          </Button>
+        )}
       </div>
     )
   }

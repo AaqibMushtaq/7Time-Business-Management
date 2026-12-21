@@ -1,13 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, waitFor, fireEvent } from "@testing-library/react"
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react"
 import "@testing-library/jest-dom"
 import DashboardPage from "./index"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter, Routes, Route } from "react-router-dom"
 import { getDashboardStats } from "@/services/dashboard"
+import type { ShopWorkspaceBundle } from "@/services/shopService"
+
+const mockUseAuth = vi.fn()
+const mockUseShopWorkspaceBundle = vi.fn()
 
 vi.mock("@/services/dashboard", () => ({
   getDashboardStats: vi.fn(),
+}))
+
+vi.mock("@/components/auth/useAuth", () => ({
+  useAuth: () => mockUseAuth(),
+}))
+
+vi.mock("@/hooks/useShopData", () => ({
+  useShopWorkspaceBundle: (...args: unknown[]) => mockUseShopWorkspaceBundle(...args),
 }))
 
 const mockStats = {
@@ -166,6 +178,137 @@ const mockStats = {
 describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
   let queryClient: QueryClient
 
+  const makeMockShopBundle = (): ShopWorkspaceBundle => {
+    const now = new Date()
+    const currentYear = now.getFullYear()
+    const currentMonth = String(now.getMonth() + 1).padStart(2, "0")
+    const currentDay = `${currentYear}-${currentMonth}-10`
+    const prevDate = new Date(currentYear, now.getMonth() - 1, 12)
+    const prevDay = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, "0")}-12`
+
+    return {
+      products: [
+        { id: "p1", workspace_id: "ws-1", dealer_id: "d1", name: "Item 1", unit: "pcs", buying_cost: 50, wholesale_price: 80, retail_price: 100 },
+        { id: "p2", workspace_id: "ws-1", dealer_id: "d1", name: "Item 2", unit: "pcs", buying_cost: 200, wholesale_price: 250, retail_price: 300 },
+      ],
+      dealers: [{ id: "d1", workspace_id: "ws-1", name: "Main Supplier" }],
+      customers: [{ id: "c1", workspace_id: "ws-1", name: "Reseller Buyer", opening_balance: 0, is_active: true }],
+      inventory: [
+        { id: "inv-1", workspace_id: "ws-1", product_id: "p1", quantity_on_hand: 10, cost_price: 50, low_stock_threshold: 2 },
+        { id: "inv-2", workspace_id: "ws-1", product_id: "p2", quantity_on_hand: 1, cost_price: 200, low_stock_threshold: 2 },
+      ],
+      purchases: [
+        {
+          id: "pur-prev",
+          workspace_id: "ws-1",
+          dealer_id: "d1",
+          purchase_date: prevDay,
+          status: "RECEIVED",
+          total_amount: 1000,
+          amount_paid: 400,
+          balance_due: 600,
+          payment_status: "PARTIAL",
+          payment_method: "CASH",
+          items: [],
+        },
+        {
+          id: "pur-cur",
+          workspace_id: "ws-1",
+          dealer_id: "d1",
+          purchase_date: currentDay,
+          status: "RECEIVED",
+          total_amount: 500,
+          amount_paid: 300,
+          balance_due: 200,
+          payment_status: "PARTIAL",
+          payment_method: "UPI",
+          items: [],
+        },
+      ],
+      sales: [
+        {
+          id: "s-prev",
+          workspace_id: "ws-1",
+          sale_type: "WHOLESALE",
+          customer_id: "c1",
+          sale_date: prevDay,
+          total_amount: 2000,
+          total_cost: 1200,
+          amount_paid: 500,
+          balance_due: 1500,
+          payment_status: "PARTIAL",
+          payment_method: "CASH",
+          status: "COMPLETED",
+          items: [],
+        },
+        {
+          id: "s-cur-ret",
+          workspace_id: "ws-1",
+          sale_type: "RETAIL",
+          sale_date: currentDay,
+          total_amount: 800,
+          total_cost: 500,
+          amount_paid: 800,
+          balance_due: 0,
+          payment_status: "PAID",
+          payment_method: "CASH",
+          status: "COMPLETED",
+          items: [],
+        },
+        {
+          id: "s-cur-wh",
+          workspace_id: "ws-1",
+          sale_type: "WHOLESALE",
+          customer_id: "c1",
+          sale_date: currentDay,
+          total_amount: 1200,
+          total_cost: 700,
+          amount_paid: 400,
+          balance_due: 800,
+          payment_status: "PARTIAL",
+          payment_method: "UPI",
+          status: "COMPLETED",
+          items: [],
+        },
+      ],
+      expenses: [
+        {
+          id: "exp-cur",
+          workspace_id: "ws-1",
+          expense_date: currentDay,
+          category: "Misc",
+          description: "Packing",
+          amount: 100,
+          payment_method: "CASH",
+          payment_status: "PAID",
+          status: "ACTIVE",
+        },
+      ],
+      records: [
+        {
+          id: "rec-sp-cur",
+          workspace_id: "ws-1",
+          record_type: "SUPPLIER_PAYMENT",
+          record_date: currentDay,
+          dealer_id: "d1",
+          purchase_id: "pur-prev",
+          amount: 250,
+          status: "ACTIVE",
+        },
+        {
+          id: "rec-cp-cur",
+          workspace_id: "ws-1",
+          record_type: "CUSTOMER_PAYMENT",
+          record_date: currentDay,
+          customer_id: "c1",
+          sale_id: "s-prev",
+          amount: 300,
+          status: "ACTIVE",
+        },
+      ],
+    }
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     queryClient = new QueryClient({
@@ -176,6 +319,25 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
       },
     })
     ;(getDashboardStats as any).mockResolvedValue(mockStats)
+    mockUseAuth.mockReturnValue({
+      user: { id: "u-1", email: "owner@7time.com" },
+      profile: { id: "u-1", email: "owner@7time.com", system_role: "SUPER_ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "Main Shop", workspace_type: "BUSINESS", role: "OWNER" },
+      entitlements: {
+        shop_management: true,
+        deliveries: true,
+        personal_ledger: true,
+      },
+      entitlementsLoaded: true,
+      isAdmin: true,
+      loading: false,
+    })
+    mockUseShopWorkspaceBundle.mockReturnValue({
+      data: makeMockShopBundle(),
+      isLoading: false,
+      isFetching: false,
+      invalidateShop: vi.fn(),
+    })
   })
 
   const renderComponent = () => {
@@ -195,123 +357,104 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
     expect(screen.getByAltText("7TIME Logo")).toBeDefined()
     expect(screen.getByText("Monthly")).toBeDefined()
     expect(screen.getByText("All Time")).toBeDefined()
-    expect(screen.getByText(/Five clear business sections/i)).toBeDefined()
+    expect(screen.getByText(/Unified Shop overview alongside General Delivery, NAEEM Delivery, and Personal Ledger/i)).toBeDefined()
   })
 
-  it("renders the 5 approved compact business summary cards with live figures", async () => {
+  it("renders Row 1 SHOP OVERVIEW (4 live Shop cards + Legacy Archive link) and Row 2 DELIVERIES & PERSONAL LEDGER (3 preserved cards)", async () => {
     renderComponent()
 
     await waitFor(() => {
       expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
     })
 
-    // CARD 1: Purchases & Dealer Payments
-    const card1 = screen.getByRole("region", { name: "Summary Card 1: Purchases & Dealer Payments" })
-    expect(card1).toBeDefined()
-    expect(card1.textContent).toContain("Purchases & Dealers")
-    expect(card1.textContent).toContain("₹23,300.00") // Total Purchases
-    expect(card1.textContent).toContain("Paid to Dealers")
-    expect(card1.textContent).toContain("₹23,000.00")
-    expect(card1.textContent).toContain("Outstanding Payables")
-    expect(card1.textContent).toContain("₹300.00")
+    // Row 1 Section Header & Conditional Legacy Archive link (300 payable + 5000 receivable = 5300)
+    expect(screen.getByText("SHOP OVERVIEW (UNIFIED & ISOLATED)")).toBeInTheDocument()
+    const archiveLink = screen.getByRole("link", { name: /Legacy Wholesale Archive \(₹5,300\.00 due\) →/i })
+    expect(archiveLink.getAttribute("href")).toBe("/wholesale")
 
-    // CARD 2: Wholesale Business
-    const card2 = screen.getByRole("region", { name: "Summary Card 2: Wholesale Business" })
-    expect(card2).toBeDefined()
-    expect(card2.textContent).toContain("Wholesale Business")
-    expect(card2.textContent).toContain("₹45,000.00") // Wholesale Sales
-    expect(card2.textContent).toContain("Gross Profit (26.7%)")
-    expect(card2.textContent).toContain("₹12,000.00")
-    expect(card2.textContent).toContain("Customer Receivables")
-    expect(card2.textContent).toContain("₹5,000.00")
-    // Supplier Payables belongs exclusively to Purchases & Dealers, NOT Wholesale Business
-    expect(card2.textContent).not.toContain("Supplier Payables")
-    expect(card2.textContent).not.toContain("Outstanding Payables")
+    // Empty legacy cards must NOT appear on Executive Dashboard
+    expect(screen.queryByText("Purchases & Dealers")).toBeNull()
+    expect(screen.queryByText("Wholesale Business")).toBeNull()
 
-    // CARD 3: General Delivery
-    const card3 = screen.getByRole("region", { name: "Summary Card 3: General Delivery" })
-    expect(card3).toBeDefined()
-    expect(card3.textContent).toContain("General Delivery")
-    expect(card3.textContent).toContain("₹5,180.00") // Combined Delivery
-    expect(card3.textContent).toContain("Excl. NAEEM")
-    expect(card3.textContent).toContain("₹3,000.00")
-    expect(card3.textContent).toContain("Fuel Expenses")
-    expect(card3.textContent).toContain("₹1,400.00")
-    expect(card3.textContent).toContain("Net Contribution")
-    expect(card3.textContent).toContain("₹3,780.00")
+    // Shop Card 1: Shop Sales (Monthly: Retail ₹800 + Wholesale ₹1,200 = ₹2,000, Net Profit ₹700)
+    const shopCard1 = screen.getByRole("region", { name: "Shop Sales" })
+    expect(shopCard1.textContent).toContain("₹2,000.00")
+    expect(shopCard1.textContent).toContain("₹800.00")
+    expect(shopCard1.textContent).toContain("₹1,200.00")
+    expect(shopCard1.textContent).toContain("₹700.00")
+    expect(within(shopCard1).getByRole("link", { name: "Open Shop Sales" }).getAttribute("href")).toBe("/shop/sales")
 
-    // CARD 4: NAEEM Delivery
-    const card4 = screen.getByRole("region", { name: "Summary Card 4: NAEEM Delivery" })
-    expect(card4).toBeDefined()
-    expect(card4.textContent).toContain("NAEEM Delivery")
-    expect(card4.textContent).toContain("₹7,700.00") // Total Delivery
-    expect(card4.textContent).toContain("Total Received")
-    expect(card4.textContent).toContain("₹5,000.00")
-    expect(card4.textContent).toContain("Outstanding Balance")
-    expect(card4.textContent).toContain("₹3,200.00")
+    // Shop Card 2: Buying Dealers (I Owe: live ₹550.00; Monthly Purchases ₹500.00, Paid ₹550.00)
+    const shopCard2 = screen.getByRole("region", { name: "Buying Dealers (I Owe)" })
+    expect(shopCard2.textContent).toContain("I OWE SUPPLIERS")
+    expect(shopCard2.textContent).toContain("₹550.00")
+    expect(shopCard2.textContent).toContain("₹500.00")
+    expect(within(shopCard2).getByRole("link", { name: "Pay Buying Dealers" }).getAttribute("href")).toBe(
+      "/shop/buying-dealers?filter=owed"
+    )
 
-    // CARD 5: Personal Ledger
-    const card5 = screen.getByRole("region", { name: "Summary Card 5: Personal Ledger" })
-    expect(card5).toBeDefined()
-    expect(card5.textContent).toContain("Personal Ledger")
-    expect(card5.textContent).toContain("Isolated")
-    expect(card5.textContent).toContain("₹6,500.00") // Personal Receivables
-    expect(card5.textContent).toContain("Amount Received")
-    expect(card5.textContent).toContain("₹4,000.00")
-    expect(card5.textContent).toContain("Outstanding Balances")
-    expect(card5.textContent).toContain("₹2,500.00")
+    // Shop Card 3: Resell Dealers (They Owe: live ₹2,000.00; Monthly Collected ₹700.00; 1 unpaid buyer)
+    const shopCard3 = screen.getByRole("region", { name: "Resell Dealers (They Owe)" })
+    expect(shopCard3.textContent).toContain("THEY OWE ME")
+    expect(shopCard3.textContent).toContain("₹2,000.00")
+    expect(shopCard3.textContent).toContain("₹700.00")
+    expect(shopCard3.textContent).toContain("1 unpaid buyer")
+    expect(within(shopCard3).getByRole("link", { name: "Collect from Resell Dealers" }).getAttribute("href")).toBe(
+      "/shop/resell-dealers?filter=owed"
+    )
+
+    // Shop Card 4: Shop Inventory (Stock Value ₹700.00, 11 units • 2 SKUs, 1 low stock)
+    const shopCard4 = screen.getByRole("region", { name: "Shop Inventory" })
+    expect(shopCard4.textContent).toContain("ISOLATED STOCK VALUE")
+    expect(shopCard4.textContent).toContain("₹700.00")
+    expect(shopCard4.textContent).toContain("11 units • 2 SKUs")
+    expect(shopCard4.textContent).toContain("1 low stock")
+    expect(within(shopCard4).getByRole("link", { name: "Open Shop Inventory" }).getAttribute("href")).toBe(
+      "/shop/inventory"
+    )
+
+    // Row 2 Section Header & 3 Preserved Cards
+    expect(screen.getByText("DELIVERIES & PERSONAL LEDGER")).toBeInTheDocument()
+
+    const cardGeneral = screen.getByRole("region", { name: "General Delivery" })
+    expect(cardGeneral.textContent).toContain("₹5,180.00")
+    expect(cardGeneral.textContent).toContain("₹3,000.00")
+    expect(cardGeneral.textContent).toContain("₹1,400.00")
+    expect(cardGeneral.textContent).toContain("₹3,780.00")
+    expect(cardGeneral.querySelector("a[href='/general-deliveries']")).toBeDefined()
+
+    const cardNaeem = screen.getByRole("region", { name: "NAEEM Delivery" })
+    expect(cardNaeem.textContent).toContain("₹7,700.00")
+    expect(cardNaeem.textContent).toContain("₹5,000.00")
+    expect(cardNaeem.textContent).toContain("₹3,200.00")
+    expect(cardNaeem.querySelector("a[href='/naeem']")).toBeDefined()
+
+    const cardPersonal = screen.getByRole("region", { name: "Personal Ledger" })
+    expect(cardPersonal.textContent).toContain("Isolated")
+    expect(cardPersonal.textContent).toContain("₹6,500.00")
+    expect(cardPersonal.textContent).toContain("₹4,000.00")
+    expect(cardPersonal.textContent).toContain("₹2,500.00")
+    expect(cardPersonal.querySelector("a[href='/local-customers']")).toBeDefined()
   })
 
-  it("ensures each compact summary card provides View details link to the correct destination", async () => {
-    renderComponent()
-
-    await waitFor(() => {
-      expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
-    })
-
-    const card1 = screen.getByRole("region", { name: "Summary Card 1: Purchases & Dealer Payments" })
-    expect(card1.querySelector("a[href='/dealers']")).toBeDefined()
-
-    const card2 = screen.getByRole("region", { name: "Summary Card 2: Wholesale Business" })
-    expect(card2.querySelector("a[href='/wholesale']")).toBeDefined()
-
-    const card3 = screen.getByRole("region", { name: "Summary Card 3: General Delivery" })
-    expect(card3.querySelector("a[href='/general-deliveries']")).toBeDefined()
-
-    const card4 = screen.getByRole("region", { name: "Summary Card 4: NAEEM Delivery" })
-    expect(card4.querySelector("a[href='/naeem']")).toBeDefined()
-
-    const card5 = screen.getByRole("region", { name: "Summary Card 5: Personal Ledger" })
-    expect(card5.querySelector("a[href='/local-customers']")).toBeDefined()
-  })
-
-  it("navigates to destination when clicking card surface and supports keyboard Enter navigation", async () => {
+  it("navigates to destination when clicking Shop card surface, pressing Enter on a card, or clicking View details", async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={["/"]}>
           <Routes>
             <Route path="/" element={<DashboardPage />} />
-            <Route path="/dealers" element={<div data-testid="dest-dealers">Dealers Destination</div>} />
-            <Route path="/wholesale" element={<div data-testid="dest-wholesale">Wholesale Destination</div>} />
-            <Route path="/general-deliveries" element={<div data-testid="dest-deliveries">General Deliveries Destination</div>} />
-            <Route path="/naeem" element={<div data-testid="dest-naeem">NAEEM Destination</div>} />
-            <Route path="/local-customers" element={<div data-testid="dest-personal">Personal Ledger Destination</div>} />
+            <Route path="/shop/sales" element={<div data-testid="dest-shop-sales">Shop Sales Destination</div>} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
     )
 
     await waitFor(() => {
-      expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
+      expect(screen.getByRole("region", { name: "Shop Sales" })).toBeDefined()
     })
 
-    // Click card 1 surface
-    const card1 = screen.getByRole("region", { name: "Summary Card 1: Purchases & Dealer Payments" })
-    fireEvent.click(card1)
-
-    await waitFor(() => {
-      expect(screen.getByTestId("dest-dealers")).toBeDefined()
-    })
+    fireEvent.click(screen.getByRole("region", { name: "Shop Sales" }))
+    expect(await screen.findByTestId("dest-shop-sales")).toBeInTheDocument()
   })
 
   it("navigates when pressing Enter key on focused business card", async () => {
@@ -320,22 +463,18 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
         <MemoryRouter initialEntries={["/"]}>
           <Routes>
             <Route path="/" element={<DashboardPage />} />
-            <Route path="/wholesale" element={<div data-testid="dest-wholesale">Wholesale Destination</div>} />
+            <Route path="/naeem" element={<div data-testid="dest-naeem">NAEEM Destination</div>} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
     )
 
     await waitFor(() => {
-      expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
+      expect(screen.getByRole("region", { name: "NAEEM Delivery" })).toBeDefined()
     })
 
-    const card2 = screen.getByRole("region", { name: "Summary Card 2: Wholesale Business" })
-    fireEvent.keyDown(card2, { key: "Enter" })
-
-    await waitFor(() => {
-      expect(screen.getByTestId("dest-wholesale")).toBeDefined()
-    })
+    fireEvent.keyDown(screen.getByRole("region", { name: "NAEEM Delivery" }), { key: "Enter" })
+    expect(await screen.findByTestId("dest-naeem")).toBeInTheDocument()
   })
 
   it("navigates when clicking View details link without bubbling error", async () => {
@@ -385,31 +524,39 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
     expect(screen.queryByText("Top Wholesale Debtors (1)")).toBeNull()
   })
 
-  it("toggles between Monthly and All Time scopes and calls getDashboardStats with correct boundaries", async () => {
+  it("toggles between Monthly and All Time scopes, updating Shop period figures while preserving live balances", async () => {
     renderComponent()
 
     await waitFor(() => {
-      expect(screen.getByText("Monthly")).toBeDefined()
+      expect(screen.getByRole("region", { name: "Shop Sales" })).toBeInTheDocument()
     })
 
-    // Click All Time
-    const allTimeButton = screen.getByText("All Time")
-    fireEvent.click(allTimeButton)
+    // Initially Monthly: Shop Sales = ₹2,000.00
+    expect(screen.getByRole("region", { name: "Shop Sales" }).textContent).toContain("₹2,000.00")
+
+    // Click All Time -> includes prev month Shop data (Sales ₹4,000.00, Purchases ₹1,500.00, Paid ₹950.00, Collected ₹1,200.00)
+    fireEvent.click(screen.getByText("All Time"))
 
     await waitFor(() => {
-      expect(getDashboardStats).toHaveBeenCalledWith("ALL")
+      expect(getDashboardStats).toHaveBeenCalledWith("ALL", undefined, undefined, "ws-1")
+      expect(screen.getByRole("region", { name: "Shop Sales" }).textContent).toContain("₹4,000.00")
     })
+    expect(screen.getByRole("region", { name: "Buying Dealers (I Owe)" }).textContent).toContain("₹1,500.00")
+    expect(screen.getByRole("region", { name: "Buying Dealers (I Owe)" }).textContent).toContain("₹950.00")
+    expect(screen.getByRole("region", { name: "Resell Dealers (They Owe)" }).textContent).toContain("₹1,200.00")
+    // Live dues stay unchanged across period toggles
+    expect(screen.getByRole("region", { name: "Buying Dealers (I Owe)" }).textContent).toContain("₹550.00")
 
     // Click back to Monthly
-    const monthlyButton = screen.getByText("Monthly")
-    fireEvent.click(monthlyButton)
+    fireEvent.click(screen.getByText("Monthly"))
 
     await waitFor(() => {
-      expect(getDashboardStats).toHaveBeenCalledWith("CUSTOM", expect.any(String), expect.any(String))
+      expect(getDashboardStats).toHaveBeenCalledWith("CUSTOM", expect.any(String), expect.any(String), "ws-1")
+      expect(screen.getByRole("region", { name: "Shop Sales" }).textContent).toContain("₹2,000.00")
     })
   })
 
-  it("handles empty database states honestly without fabricated numbers", async () => {
+  it("handles empty database states cleanly with ✓ Settled pills and hides Legacy Wholesale Archive link at ₹0.00 due", async () => {
     const emptyStats = {
       purchases: {
         total: 0,
@@ -476,6 +623,21 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
     }
 
     ;(getDashboardStats as any).mockResolvedValue(emptyStats)
+    mockUseShopWorkspaceBundle.mockReturnValue({
+      data: {
+        products: [],
+        dealers: [],
+        customers: [],
+        inventory: [],
+        purchases: [],
+        sales: [],
+        expenses: [],
+        records: [],
+      },
+      isLoading: false,
+      isFetching: false,
+      invalidateShop: vi.fn(),
+    })
 
     renderComponent()
 
@@ -483,11 +645,39 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
       expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
     })
 
-    // Confirm genuine ₹0.00 displays across all 5 cards
-    const zeroDisplays = screen.getAllByText("₹0.00")
-    expect(zeroDisplays.length).toBeGreaterThanOrEqual(10)
-    expect(screen.queryByText("₹23,300.00")).toBeNull()
-    expect(screen.queryByText("₹45,000.00")).toBeNull()
+    // Buying Dealers & Resell Dealers show ✓ Settled badges and non-filtered hrefs at ₹0.00
+    const settledPills = screen.getAllByText("✓ Settled")
+    expect(settledPills).toHaveLength(2)
+    expect(within(screen.getByRole("region", { name: "Buying Dealers (I Owe)" })).getByRole("link", { name: "Pay Buying Dealers" }).getAttribute("href")).toBe("/shop/buying-dealers")
+    expect(within(screen.getByRole("region", { name: "Resell Dealers (They Owe)" })).getByRole("link", { name: "Collect from Resell Dealers" }).getAttribute("href")).toBe("/shop/resell-dealers")
+
+    // Legacy Wholesale Archive link is hidden automatically when legacy dues are ₹0.00
+    expect(screen.queryByText(/Legacy Wholesale Archive/i)).toBeNull()
+  })
+
+  it("hides Row 1 Shop cards cleanly when the user lacks shop_management module access", async () => {
+    mockUseAuth.mockReturnValue({
+      user: { id: "u-2", email: "delivery@7time.com" },
+      profile: { id: "u-2", email: "delivery@7time.com", system_role: "USER", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "Main Shop", workspace_type: "BUSINESS", role: "STAFF" },
+      entitlements: {
+        shop_management: false,
+        deliveries: true,
+        personal_ledger: true,
+      },
+      entitlementsLoaded: true,
+      isAdmin: false,
+      loading: false,
+    })
+
+    renderComponent()
+
+    await waitFor(() => {
+      expect(screen.getByText("DELIVERIES & PERSONAL LEDGER")).toBeInTheDocument()
+    })
+    expect(screen.queryByText("SHOP OVERVIEW (UNIFIED & ISOLATED)")).toBeNull()
+    expect(screen.queryByRole("region", { name: "Shop Sales" })).toBeNull()
+    expect(screen.getByRole("region", { name: "General Delivery" })).toBeInTheDocument()
   })
 
   it("handles query failures honestly with error card and retry button", async () => {
@@ -499,97 +689,6 @@ describe("Phase 16: Cards-Only 7TIME Dashboard Page", () => {
       expect(screen.getByText("Failed to Load Dashboard Data")).toBeDefined()
       expect(screen.getByText("Supabase connection timeout")).toBeDefined()
       expect(screen.getByText("Try Again")).toBeDefined()
-    })
-  })
-
-  describe("Regression: Supplier Payables strictly separated from Wholesale Business", () => {
-    it("displays supplier payables only in Purchases & Dealers card and never in Wholesale Business", async () => {
-      // Scenario matching user report:
-      // Purchases & Dealers: Total Purchases ₹24,800.00, Paid to Dealers ₹24,350.00, Outstanding Payables ₹450.00
-      // Wholesale Business: Wholesale Sales ₹1,190.00, Gross Profit ₹140.00, Customer Receivables ₹1,620.00
-      const scenarioStats = {
-        ...mockStats,
-        purchases: {
-          ...mockStats.purchases,
-          total: 24800,
-          totalPurchases: 24800,
-          totalPaidToDealers: 24350,
-          paid: 24350,
-          totalPayable: 450,
-          outstanding: 450,
-        },
-        wholesale: {
-          ...mockStats.wholesale,
-          totalSales: 1190,
-          profit: 140,
-          profitMargin: 11.8,
-          receivables: 1620,
-        },
-      }
-
-      ;(getDashboardStats as any).mockResolvedValue(scenarioStats)
-
-      renderComponent()
-
-      await waitFor(() => {
-        expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
-      })
-
-      // 1. Purchases & Dealers card displays Outstanding Payables of ₹450.00
-      const card1 = screen.getByRole("region", { name: "Summary Card 1: Purchases & Dealer Payments" })
-      expect(card1.textContent).toContain("Purchases & Dealers")
-      expect(card1.textContent).toContain("Total Purchases")
-      expect(card1.textContent).toContain("₹24,800.00")
-      expect(card1.textContent).toContain("Paid to Dealers")
-      expect(card1.textContent).toContain("₹24,350.00")
-      expect(card1.textContent).toContain("Outstanding Payables")
-      expect(card1.textContent).toContain("₹450.00")
-
-      // 2. Wholesale Business card displays ONLY wholesale sales, gross profit, and customer receivables
-      const card2 = screen.getByRole("region", { name: "Summary Card 2: Wholesale Business" })
-      expect(card2.textContent).toContain("Wholesale Business")
-      expect(card2.textContent).toContain("Wholesale Sales")
-      expect(card2.textContent).toContain("₹1,190.00")
-      expect(card2.textContent).toContain("Gross Profit (11.8%)")
-      expect(card2.textContent).toContain("₹140.00")
-      expect(card2.textContent).toContain("Customer Receivables")
-      expect(card2.textContent).toContain("₹1,620.00")
-
-      // 3. STRICT ASSERTION: Supplier Payables must NOT appear anywhere in Wholesale Business
-      expect(card2.textContent).not.toContain("Supplier Payables")
-      expect(card2.textContent).not.toContain("450.00")
-      expect(card2.textContent).not.toContain("Outstanding Payables")
-    })
-
-    it("does not render misleading values or supplier payables when wholesale has zero or missing data", async () => {
-      const partialStats = {
-        ...mockStats,
-        purchases: {
-          ...mockStats.purchases,
-          totalPayable: 450,
-        },
-        wholesale: {
-          totalSales: 0,
-          profit: 0,
-          profitMargin: 0,
-          receivables: 0,
-          debtors: [],
-        } as any,
-      }
-
-      ;(getDashboardStats as any).mockResolvedValue(partialStats)
-
-      renderComponent()
-
-      await waitFor(() => {
-        expect(screen.getByRole("region", { name: /Executive Financial Overview/i })).toBeDefined()
-      })
-
-      const card2 = screen.getByRole("region", { name: "Summary Card 2: Wholesale Business" })
-      expect(card2.textContent).not.toContain("Supplier Payables")
-      expect(card2.textContent).not.toContain("450.00")
-      expect(card2.textContent).toContain("Gross Profit")
-      expect(card2.textContent).toContain("Customer Receivables")
     })
   })
 })

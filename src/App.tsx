@@ -24,6 +24,11 @@ const DealerPaymentsPage = lazy(() => import("./pages/dealers/DealerPaymentsPage
 const ResellersPage = lazy(() => import("./pages/resellers"))
 const ResellerDetailPage = lazy(() => import("./pages/resellers/ResellerDetailPage"))
 const WholesaleSalesPage = lazy(() => import("./pages/wholesale"))
+const ShopDashboardPage = lazy(() => import("./pages/shop"))
+const ShopSalesPage = lazy(() => import("./pages/shop/ShopSalesPage"))
+const ShopPurchasesPage = lazy(() => import("./pages/shop/ShopPurchasesPage"))
+const ShopInventoryPage = lazy(() => import("./pages/shop/ShopInventoryPage"))
+const ShopExpensesPartnersPage = lazy(() => import("./pages/shop/ShopExpensesPartnersPage"))
 const GeneralDeliveriesPage = lazy(() => import("./pages/general-deliveries"))
 const NaeemUnclePage = lazy(() => import("./pages/naeem"))
 const ReportsPage = lazy(() => import("./pages/reports"))
@@ -162,6 +167,77 @@ function App() {
                         <WholesaleSalesPage />
                       </ModuleRouteGuard>
                     } />
+
+                    <Route path="shop" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopDashboardPage />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/sales" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/sales/all" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage initialView="ALL" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/sales/retail" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage initialView="RETAIL" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/sales/wholesale" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage initialView="WHOLESALE" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/sales/customers" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage initialView="CUSTOMERS" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/customers" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage initialView="CUSTOMERS" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/purchases" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopPurchasesPage />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/buying-dealers" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopPurchasesPage initialView="DEALERS" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/resell-dealers" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopSalesPage initialView="CUSTOMERS" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/inventory" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopInventoryPage />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/expenses" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopExpensesPartnersPage initialTab="EXPENSES" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/investors" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <ShopExpensesPartnersPage initialTab="PARTNERS" />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/*" element={
+                      <ModuleRouteGuard module="shop_management">
+                        <Navigate to="/shop" replace />
+                      </ModuleRouteGuard>
+                    } />
                     
                     <Route path="general-deliveries" element={
                       <ModuleRouteGuard module="deliveries">
@@ -175,7 +251,6 @@ function App() {
                       </ModuleRouteGuard>
                     } />
                     
-                    <Route path="analytics" element={<div className="p-6">Analytics (Phase 5)</div>} />
                     
                     <Route path="reports" element={
                       <ModuleRouteGuard module="reports">

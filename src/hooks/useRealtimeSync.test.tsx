@@ -63,11 +63,13 @@ describe("useRealtimeSync hook", () => {
     </QueryClientProvider>
   )
 
-  it("subscribes to core business tables and reports connected status", () => {
+  it("subscribes to core business tables, reports connected status, and does not trigger refetchAll on initial SUBSCRIBED", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
     const { result } = renderHook(() => useRealtimeSync(), { wrapper })
 
     expect(supabase.channel).toHaveBeenCalledWith("realtime-7time-core-sync")
     expect(result.current.isConnected).toBe(true)
+    expect(invalidateSpy).not.toHaveBeenCalled()
   })
 
   it("debounces query invalidation when table change events fire", async () => {
@@ -94,23 +96,113 @@ describe("useRealtimeSync hook", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["dashboardStats"] })
   })
 
-  it("unsubscribes and cleans up channel on unmount", () => {
+  it("unsubscribes, cleans up channel on unmount, and ignores late status events after disposal", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
     const { unmount } = renderHook(() => useRealtimeSync(), { wrapper })
 
     unmount()
 
     expect(supabase.removeChannel).toHaveBeenCalled()
+
+    act(() => {
+      ;(supabase as any)._triggerStatus("CLOSED")
+      ;(supabase as any)._triggerStatus("SUBSCRIBED")
+    })
+
+    expect(invalidateSpy).not.toHaveBeenCalled()
   })
 
-  it("handles offline or disconnect status changes safely", () => {
+  it("handles disconnect statuses safely without refreshing until recovery", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
     const { result } = renderHook(() => useRealtimeSync(), { wrapper })
 
     expect(result.current.isConnected).toBe(true)
 
+    for (const status of ["CHANNEL_ERROR", "CLOSED", "TIMED_OUT"] as const) {
+      act(() => {
+        ;(supabase as any)._triggerStatus(status)
+      })
+      expect(result.current.isConnected).toBe(false)
+    }
+
+    expect(invalidateSpy).not.toHaveBeenCalled()
+  })
+
+  it("triggers refetchAll exactly once upon reconnecting after disconnect and ignores repeated SUBSCRIBED events", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+    const { result } = renderHook(() => useRealtimeSync(), { wrapper })
+
+    expect(result.current.isConnected).toBe(true)
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
     act(() => {
       ;(supabase as any)._triggerStatus("CHANNEL_ERROR")
     })
-
     expect(result.current.isConnected).toBe(false)
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    // Reconnect: triggers one full refresh (17 query keys)
+    act(() => {
+      ;(supabase as any)._triggerStatus("SUBSCRIBED")
+    })
+    expect(result.current.isConnected).toBe(true)
+    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["dashboardStats"] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["customerCredits"] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["resellerPayments"] })
+
+    // Repeated SUBSCRIBED must not duplicate refresh
+    act(() => {
+      ;(supabase as any)._triggerStatus("SUBSCRIBED")
+      ;(supabase as any)._triggerStatus("SUBSCRIBED")
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+  })
+
+  it("triggers another refetchAll on a second disconnect/reconnect cycle", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+    const { result } = renderHook(() => useRealtimeSync(), { wrapper })
+
+    // Cycle 1: CLOSED -> SUBSCRIBED
+    act(() => {
+      ;(supabase as any)._triggerStatus("CLOSED")
+      ;(supabase as any)._triggerStatus("SUBSCRIBED")
+    })
+    expect(result.current.isConnected).toBe(true)
+    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+
+    // Cycle 2: TIMED_OUT -> CHANNEL_ERROR -> SUBSCRIBED
+    act(() => {
+      ;(supabase as any)._triggerStatus("TIMED_OUT")
+      ;(supabase as any)._triggerStatus("CHANNEL_ERROR")
+    })
+    expect(result.current.isConnected).toBe(false)
+    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+
+    act(() => {
+      ;(supabase as any)._triggerStatus("SUBSCRIBED")
+    })
+    expect(result.current.isConnected).toBe(true)
+    expect(invalidateSpy).toHaveBeenCalledTimes(34)
+  })
+
+  it("does not trigger spurious refresh when subscription is replaced on user change", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+    const { rerender } = renderHook(() => useRealtimeSync(), { wrapper })
+
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    vi.spyOn(AuthHook, "useAuth").mockReturnValue({
+      user: { id: "second-user-id", email: "second@7time.test" } as any,
+      session: null,
+      loading: false,
+      signOut: vi.fn(),
+    } as any)
+
+    rerender()
+
+    expect(supabase.removeChannel).toHaveBeenCalledTimes(1)
+    expect(supabase.channel).toHaveBeenCalledTimes(2)
+    expect(invalidateSpy).not.toHaveBeenCalled()
   })
 })

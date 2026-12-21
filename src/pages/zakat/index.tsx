@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { lazy, Suspense, useState } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useAuth } from "@/components/auth/useAuth"
 import {
@@ -38,8 +38,11 @@ import { Button } from "@/components/ui/button"
 import { AddEntryModal } from "./AddEntryModal"
 import { TransferModal } from "./TransferModal"
 import { SettingsModal } from "./SettingsModal"
-import { HistoricalRatesChart } from "./HistoricalRatesChart"
 import { ManualIbjaModal } from "./ManualIbjaModal"
+
+const HistoricalRatesChart = lazy(() =>
+  import("./HistoricalRatesChart").then((m) => ({ default: m.HistoricalRatesChart }))
+)
 import { SrinagarResaleModal } from "./SrinagarResaleModal"
 import { ZakatFinancialSummary } from "./ZakatFinancialSummary"
 import {
@@ -672,7 +675,9 @@ export default function ZakatPage() {
       </div>
 
       {/* 2b. Precious Metal Rate History Chart */}
-      <HistoricalRatesChart />
+      <Suspense fallback={<div className="h-[340px] rounded-xl border border-slate-200 bg-white animate-pulse" />}>
+        <HistoricalRatesChart />
+      </Suspense>
 
       {/* 3. Core Metric Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
