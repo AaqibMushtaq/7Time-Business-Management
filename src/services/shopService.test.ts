@@ -294,6 +294,8 @@ describe("shopService 8-Table CRUD, Multi-Product RPCs & Security Boundaries", (
     const snapshots = computeShopSalesSnapshots(multiMonthBundle, "ALL")
     expect(snapshots.thisMonth).toMatchObject({
       totalSales: 1000,
+      retailSales: 1000,
+      wholesaleSales: 0,
       totalCost: 600,
       grossProfit: 400,
       netProfit: 300,
@@ -301,11 +303,17 @@ describe("shopService 8-Table CRUD, Multi-Product RPCs & Security Boundaries", (
     })
     expect(snapshots.overall).toMatchObject({
       totalSales: 1500,
+      retailSales: 1000,
+      wholesaleSales: 500,
       totalCost: 900,
       grossProfit: 600,
       netProfit: 450,
       salesCount: 2,
     })
+
+    const wholesaleCsv = buildShopReportCSV("SHOP_SALES", multiMonthBundle, { saleTypeFilter: "WHOLESALE" })
+    expect(wholesaleCsv).toContain("WHOLESALE")
+    expect(wholesaleCsv).not.toContain(",RETAIL,")
 
     const breakdown = buildShopSalesBreakdownByDateAndMonth(multiMonthBundle, "ALL")
     expect(breakdown.availableMonths).toEqual([thisMonthDate.slice(0, 7), prevMonthDate.slice(0, 7)])
@@ -545,5 +553,34 @@ describe("shopService 8-Table CRUD, Multi-Product RPCs & Security Boundaries", (
       retryable: false,
       category: "PERMISSION_DENIED",
     })
+  })
+
+  it("preserves exact 6-decimal weight quantities in shop_save_sale RPC payload without 4-decimal truncation", async () => {
+    mockRpc.mockResolvedValueOnce({ data: "sale-6dec-1", error: null })
+
+    await saveShopSale({
+      workspace_id: "ws-biz-1",
+      sale_type: "RETAIL",
+      sale_date: "2026-12-21",
+      amount_paid: 20,
+      payment_method: "CASH",
+      items: [
+        { product_id: "prod-dates", quantity: 0.029412, selling_price: 680, unit_cost: 420 },
+      ],
+    })
+
+    expect(mockRpc).toHaveBeenCalledWith(
+      "shop_save_sale",
+      expect.objectContaining({
+        p_amount_paid: 20,
+        p_items: [
+          expect.objectContaining({
+            product_id: "prod-dates",
+            quantity: 0.029412,
+            selling_price: 680,
+          }),
+        ],
+      })
+    )
   })
 })

@@ -366,7 +366,7 @@ export function getCompatibleUnits(unit?: string | null): UnitDefinition[] {
 /**
  * Standard monetary rounding to 2 decimal places preventing IEEE-754 floating point issues.
  */
-export function roundCurrency(value: number): number {
+function roundCurrency(value: number): number {
   if (isNaN(value) || !isFinite(value)) return 0
   return Math.round((value + Number.EPSILON) * 100) / 100
 }
@@ -374,7 +374,7 @@ export function roundCurrency(value: number): number {
 /**
  * Quantity rounding with specified decimal precision.
  */
-export function roundQuantity(value: number, decimals: number = 3): number {
+function roundQuantity(value: number, decimals: number = 3): number {
   if (isNaN(value) || !isFinite(value)) return 0
   const factor = Math.pow(10, decimals)
   return Math.round((value + Number.EPSILON) * factor) / factor

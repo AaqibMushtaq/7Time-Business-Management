@@ -34,6 +34,7 @@ import { ShopBalanceSummaryCards } from "./components/ShopBalanceSummaryCards"
 import { ShopSalesSummaryStrip } from "./components/ShopSalesSummaryStrip"
 import { ShopSalesDateTable, ShopSalesMonthTable } from "./components/ShopSalesDateMonthTable"
 import { ProfitBreakdownModal } from "./components/ProfitBreakdownModal"
+import { AppDropdown } from "@/components/ui/AppDropdown"
 
 const ShopChartsSection = lazy(() => import("./components/ShopChartsSection"))
 
@@ -167,21 +168,26 @@ export default function ShopDashboardPage() {
               {p.label}
             </button>
           ))}
-          <select
-            aria-label="Select month"
+          <AppDropdown<string>
+            variant="simple"
+            density="compact"
+            ariaLabel="Select month"
+            placeholder="Pick Month..."
+            options={[
+              { value: "", label: "Pick Month..." },
+              ...(salesBreakdown?.availableMonths || []).map((m) => ({
+                value: m,
+                label: formatShopMonthLabel(m),
+              })),
+            ]}
             value={selectedMonth}
-            onChange={(e) => applyMonthFilter(e.target.value)}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-              selectedMonth ? "bg-[#172B4D] text-white border-[#172B4D]" : "bg-slate-50 text-[#52627A] border-[#D9E0E8]"
-            }`}
-          >
-            <option value="" className="bg-white text-[#172B4D]">Pick Month...</option>
-            {(salesBreakdown?.availableMonths || []).map((m) => (
-              <option key={m} value={m} className="bg-white text-[#172B4D]">
-                {formatShopMonthLabel(m)}
-              </option>
-            ))}
-          </select>
+            onValueChange={(val) => applyMonthFilter(val)}
+            clearable
+            clearValue=""
+            onClear={() => applyMonthFilter("")}
+            minMenuWidth={185}
+            triggerClassName={`w-auto min-w-[135px] ${selectedMonth ? "border-[#172B4D] bg-slate-50" : "bg-slate-50"}`}
+          />
           {preset === "CUSTOM" && (
             <div className="flex items-center gap-1.5 ml-1">
               <input

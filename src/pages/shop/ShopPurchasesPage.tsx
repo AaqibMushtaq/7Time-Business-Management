@@ -69,6 +69,39 @@ import {
 import { ShopDeleteConfirmDialog, ShopInlineActionError } from "./components/ShopDeleteConfirmDialog"
 import { ShopPaymentAmountField, ShopQuickNoteChips } from "./components/ShopPaymentQuickFill"
 import { ShopBuyingDealerProfile } from "./components/ShopBuyingDealerProfile"
+import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
+
+const PURCHASE_STATUS_DESTINATION_OPTIONS: AppDropdownOption<"RECEIVED" | "PENDING">[] = [
+  { value: "RECEIVED", label: "Shop Inventory (Isolated)", subtitle: "Auto-adds to Shop stock" },
+  { value: "PENDING", label: "Pending Order (No Stock Yet)", subtitle: "Marks ordered; stock added later" },
+]
+
+const PURCHASE_PAYMENT_METHOD_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "CASH", label: "CASH" },
+  { value: "BANK", label: "BANK" },
+  { value: "UPI", label: "UPI" },
+  { value: "CREDIT", label: "CREDIT" },
+  { value: "OTHER", label: "OTHER" },
+]
+
+const SUPPLIER_PAY_METHOD_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "CASH", label: "CASH" },
+  { value: "UPI", label: "UPI" },
+  { value: "BANK", label: "BANK" },
+  { value: "OTHER", label: "OTHER" },
+]
+
+const PURCHASE_LEDGER_STATUS_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "ALL", label: "All Statuses" },
+  { value: "RECEIVED", label: "Received", metaTone: "emerald" },
+  { value: "PENDING", label: "Pending", metaTone: "amber" },
+  { value: "CANCELLED", label: "Cancelled", metaTone: "neutral" },
+]
+
+const NEW_PRODUCT_CATEGORY_OPTIONS: AppDropdownOption<string>[] = BUSINESS_CATEGORIES.map((c) => ({
+  value: c.name,
+  label: c.name,
+}))
 
 interface PurchaseLineDraft {
   key: string
@@ -84,6 +117,10 @@ interface PurchaseLineDraft {
 type ShopPurchasesView = "BUY" | "DEALERS"
 
 const UNIT_OPTIONS = ["Kg", "g", "Pcs", "Box", "L", "mL", "bottle", "jar", "pack", "tin", "carton", "unit"]
+const PURCHASE_UNIT_DROPDOWN_OPTIONS: AppDropdownOption<string>[] = UNIT_OPTIONS.map((u) => ({
+  value: u,
+  label: u,
+}))
 
 const makeKey = () => Math.random().toString(36).slice(2, 9)
 
@@ -503,6 +540,57 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
       roundINR(supplierPayables?.rows.find((r) => r.dealerId === payDealerId)?.outstandingPayable || 0)
     )
   }, [payDealerId, payPurchaseId, unpaidPurchasesForSelectedDealer, supplierPayables])
+
+  const supplierDropdownOptions = useMemo<AppDropdownOption<string>[]>(() => {
+    const dueById = new Map<string, number>()
+    for (const r of supplierPayables?.rows || []) {
+      dueById.set(r.dealerId, r.outstandingPayable)
+    }
+    return (bundle?.dealers || []).map((d) => {
+      const due = dueById.get(d.id) || 0
+      return {
+        value: d.id,
+        label: d.name,
+        subtitle: d.phone || undefined,
+        badges: [{ label: "SUPPLIER", tone: "indigo" }],
+        meta: due > 0 ? `Due: ${formatINR(due)}` : "Settled",
+        metaTone: due > 0 ? "amber" : "emerald",
+        keywords: `${d.phone || ""} ${d.notes || ""}`,
+      }
+    })
+  }, [bundle?.dealers, supplierPayables])
+
+  const applyToPurchaseDropdownOptions = useMemo<AppDropdownOption<string>[]>(() => {
+    return [
+      { value: "", label: "General Supplier Payment", subtitle: "Applies against total supplier balance" },
+      ...unpaidPurchasesForSelectedDealer.map(({ purchase: p, remainingDue: rem }) => ({
+        value: p.id,
+        label: `${p.purchase_date}${p.reference ? ` (${p.reference})` : ""}`,
+        meta: `Due ${formatINR(rem)}`,
+        metaTone: "amber" as const,
+      })),
+    ]
+  }, [unpaidPurchasesForSelectedDealer])
+
+  const purchaseProductDropdownOptions = useMemo<AppDropdownOption<string>[]>(() => {
+    return allProducts.map((p) => {
+      const normU = normalizePurchaseUnitLabel(p.unit)
+      const inShopQty = shopStockByProductId.get(p.id)
+      const skuText = (p as { sku?: string | null }).sku || ""
+      return {
+        value: p.id,
+        label: p.name,
+        subtitle: `${p.category || "Shop Item"} (${normU})`,
+        imageUrl: p.image_url,
+        stockText:
+          inShopQty !== undefined ? `In Shop: ${formatQuantityDisplay(inShopQty)} ${normU}` : undefined,
+        stockTone: inShopQty && inShopQty > 0 ? "emerald" : "neutral",
+        rateText: p.buying_cost > 0 ? formatINR(p.buying_cost).replace(/\.00$/, "") : undefined,
+        rateSubtext: p.buying_cost > 0 ? `Buy / ${normU}` : undefined,
+        keywords: `${normU} ${skuText}`,
+      }
+    })
+  }, [allProducts, shopStockByProductId])
 
   const handleSelectDealerForPayment = (
     targetDealerId: string,
@@ -1000,23 +1088,30 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
       {!lockedDealerId ? (
         <div>
           <label htmlFor="sp-sup" className="block font-semibold mb-1">Supplier</label>
-          <select
+          <AppDropdown<string>
             id="sp-sup"
+            variant="entity"
+            ariaLabel="Supplier"
+            mobileTitle="Select Buying Dealer"
+            placeholder="Select supplier..."
+            searchPlaceholder="Search supplier..."
+            options={supplierDropdownOptions}
             value={payDealerId}
-            onChange={(e) => {
-              setPayDealerId(e.target.value)
+            onValueChange={(val) => {
+              setPayDealerId(val)
               setPayPurchaseId("")
               setPayAmount("")
               setPayError(null)
             }}
-            className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl"
-            required
-          >
-            <option value="">Select supplier...</option>
-            {bundle?.dealers.map((d) => (
-              <option key={d.id} value={d.id}>{d.name}</option>
-            ))}
-          </select>
+            clearable
+            clearValue=""
+            onClear={() => {
+              setPayDealerId("")
+              setPayPurchaseId("")
+              setPayAmount("")
+              setPayError(null)
+            }}
+          />
         </div>
       ) : (
         <div className="px-3 py-2 rounded-xl bg-slate-50 border border-[#D9E0E8] flex items-center justify-between">
@@ -1028,24 +1123,26 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
       )}
       <div>
         <label htmlFor="sp-pur" className="block font-semibold mb-1">Apply to Purchase (Optional)</label>
-        <select
+        <AppDropdown<string>
           id="sp-pur"
+          variant="simple"
+          ariaLabel="Apply to Purchase (Optional)"
+          placeholder="General Supplier Payment"
+          options={applyToPurchaseDropdownOptions}
           value={payPurchaseId}
-          onChange={(e) => {
-            setPayPurchaseId(e.target.value)
+          onValueChange={(val) => {
+            setPayPurchaseId(val)
             setPayAmount("")
             setPayError(null)
           }}
-          className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl"
-        >
-          <option value="">General Supplier Payment</option>
-          {unpaidPurchasesForSelectedDealer.map(({ purchase: p, remainingDue: rem }) => (
-            <option key={p.id} value={p.id}>
-              {p.purchase_date}
-              {p.reference ? ` (${p.reference})` : ""} — Due {formatINR(rem)}
-            </option>
-          ))}
-        </select>
+          clearable
+          clearValue=""
+          onClear={() => {
+            setPayPurchaseId("")
+            setPayAmount("")
+            setPayError(null)
+          }}
+        />
       </div>
       <ShopPaymentAmountField
         inputId="sp-amt"
@@ -1063,12 +1160,16 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
         </div>
         <div>
           <label htmlFor="sp-meth" className="block font-semibold mb-1">Method</label>
-          <select id="sp-meth" value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className="w-full px-2 py-1.5 border border-[#D9E0E8] rounded-lg">
-            <option value="CASH">CASH</option>
-            <option value="UPI">UPI</option>
-            <option value="BANK">BANK</option>
-            <option value="OTHER">OTHER</option>
-          </select>
+          <AppDropdown<string>
+            id="sp-meth"
+            variant="simple"
+            density="compact"
+            ariaLabel="Method"
+            options={SUPPLIER_PAY_METHOD_OPTIONS}
+            value={payMethod}
+            onValueChange={(val) => setPayMethod(val)}
+            minMenuWidth={160}
+          />
         </div>
       </div>
       <div>
@@ -1268,18 +1369,25 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                       <label htmlFor="pur-supplier" className="block text-xs font-semibold text-[#172B4D] mb-1">
                         Buying Dealer (Supplier)
                       </label>
-                      <select
+                      <AppDropdown<string>
                         id="pur-supplier"
+                        variant="entity"
+                        ariaLabel="Buying Dealer (Supplier)"
+                        mobileTitle="Select Buying Dealer"
+                        placeholder="Select Buying Dealer..."
+                        searchPlaceholder="Search supplier..."
+                        options={supplierDropdownOptions}
                         value={dealerId}
-                        onChange={(e) => setDealerId(e.target.value)}
-                        className="w-full px-3 py-2 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-                        required
-                      >
-                        <option value="">Select Buying Dealer...</option>
-                        {bundle.dealers.map((d) => (
-                          <option key={d.id} value={d.id}>{d.name}</option>
-                        ))}
-                      </select>
+                        onValueChange={(val) => setDealerId(val)}
+                        clearable
+                        clearValue=""
+                        onClear={() => setDealerId("")}
+                        footerAction={{
+                          label: "+ New Supplier",
+                          icon: <UserPlus className="w-3.5 h-3.5" />,
+                          onClick: () => setShowNewSupplier(true),
+                        }}
+                      />
                       <button
                         type="button"
                         onClick={() => setShowNewSupplier((v) => !v)}
@@ -1320,15 +1428,15 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                       <label htmlFor="pur-status" className="block text-xs font-semibold text-[#172B4D] mb-1">
                         Stock Destination
                       </label>
-                      <select
+                      <AppDropdown<"RECEIVED" | "PENDING">
                         id="pur-status"
+                        variant="simple"
+                        density="compact"
+                        ariaLabel="Stock Destination"
+                        options={PURCHASE_STATUS_DESTINATION_OPTIONS}
                         value={status}
-                        onChange={(e) => setStatus(e.target.value as "RECEIVED" | "PENDING")}
-                        className="w-full px-3 py-2 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-                      >
-                        <option value="RECEIVED">Shop Inventory (Isolated)</option>
-                        <option value="PENDING">Pending Order (No Stock Yet)</option>
-                      </select>
+                        onValueChange={(val) => setStatus(val)}
+                      />
                       <span className="mt-1 block text-[11px] text-[#66758A]">
                         {status === "RECEIVED" ? "Auto-adds to Shop stock" : "Marks ordered; stock added on receipt"}
                       </span>
@@ -1447,29 +1555,28 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                         </div>
                         <div>
                           <label htmlFor="new-prod-unit" className="block text-[11px] font-semibold mb-1">Unit</label>
-                          <select
+                          <AppDropdown<string>
                             id="new-prod-unit"
+                            variant="simple"
+                            density="compact"
+                            ariaLabel="Unit"
+                            options={PURCHASE_UNIT_DROPDOWN_OPTIONS}
                             value={newProdUnit}
-                            onChange={(e) => setNewProdUnit(e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white"
-                          >
-                            {UNIT_OPTIONS.map((u) => (
-                              <option key={u} value={u}>{u}</option>
-                            ))}
-                          </select>
+                            onValueChange={(val) => setNewProdUnit(val)}
+                            minMenuWidth={150}
+                          />
                         </div>
                         <div>
                           <label htmlFor="new-prod-cat" className="block text-[11px] font-semibold mb-1">Category</label>
-                          <select
+                          <AppDropdown<string>
                             id="new-prod-cat"
+                            variant="simple"
+                            searchable
+                            ariaLabel="Category"
+                            options={NEW_PRODUCT_CATEGORY_OPTIONS}
                             value={newProdCategory}
-                            onChange={(e) => setNewProdCategory(e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white"
-                          >
-                            {BUSINESS_CATEGORIES.map((c) => (
-                              <option key={c.id} value={c.name}>{c.name}</option>
-                            ))}
-                          </select>
+                            onValueChange={(val) => setNewProdCategory(val)}
+                          />
                         </div>
                         <div>
                           <label htmlFor="new-prod-cost" className="block text-[11px] font-semibold mb-1">Buy Cost (₹)</label>
@@ -1514,17 +1621,19 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                         {!dealerId && (
                           <div>
                             <label htmlFor="new-prod-dealer" className="block text-[11px] font-semibold mb-1">Default Dealer</label>
-                            <select
+                            <AppDropdown<string>
                               id="new-prod-dealer"
+                              variant="entity"
+                              ariaLabel="Default Dealer"
+                              placeholder="Select dealer..."
+                              searchPlaceholder="Search supplier..."
+                              options={supplierDropdownOptions}
                               value={newProdDealerId}
-                              onChange={(e) => setNewProdDealerId(e.target.value)}
-                              className="w-full px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white"
-                            >
-                              <option value="">Select dealer...</option>
-                              {bundle.dealers.map((d) => (
-                                <option key={d.id} value={d.id}>{d.name}</option>
-                              ))}
-                            </select>
+                              onValueChange={(val) => setNewProdDealerId(val)}
+                              clearable
+                              clearValue=""
+                              onClear={() => setNewProdDealerId("")}
+                            />
                           </div>
                         )}
                       </div>
@@ -1662,20 +1771,32 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                                   fallbackClassName="w-5 h-5"
                                 />
                                 <div className="flex-1 min-w-0">
-                                  <select
-                                    aria-label={`Purchase product ${idx + 1}`}
+                                  <AppDropdown<string>
+                                    variant="rich"
+                                    density="compact"
+                                    ariaLabel={`Purchase product ${idx + 1}`}
+                                    mobileTitle={`Select Product (Row #${idx + 1})`}
+                                    placeholder="Select product..."
+                                    searchPlaceholder="Search product or unit..."
+                                    options={purchaseProductDropdownOptions}
                                     value={line.productId}
-                                    onChange={(e) => handleProductChange(line.key, e.target.value)}
-                                    className="w-full px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white"
-                                    required
-                                  >
-                                    <option value="">Select product...</option>
-                                    {allProducts.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.name} ({normalizePurchaseUnitLabel(p.unit)})
-                                      </option>
-                                    ))}
-                                  </select>
+                                    onValueChange={(pid) => handleProductChange(line.key, pid)}
+                                    minMenuWidth={320}
+                                    footerAction={{
+                                      label: "+ Add New Product",
+                                      icon: <Plus className="w-3.5 h-3.5" />,
+                                      onClick: () => setShowNewProduct(true),
+                                    }}
+                                    renderOptionThumb={(opt) => (
+                                      <ShopProductImage
+                                        name={opt.label}
+                                        imageUrl={opt.imageUrl}
+                                        category={opt.subtitle}
+                                        className="w-8 h-8 rounded-lg border border-[#E2E8F0] shrink-0"
+                                        fallbackClassName="w-5 h-5"
+                                      />
+                                    )}
+                                  />
                                   <div className="mt-1 text-[10px] text-[#66758A] flex flex-wrap items-center gap-x-2">
                                     <span>{selectedProd?.category || "Shop Item"}</span>
                                     {inShopQty !== null && (
@@ -1743,22 +1864,20 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                                     <Plus className="w-3 h-3" />
                                   </button>
                                 </div>
-                                <select
-                                  aria-label={`Purchase unit ${idx + 1}`}
+                                <AppDropdown<string>
+                                  variant="simple"
+                                  density="compact"
+                                  ariaLabel={`Purchase unit ${idx + 1}`}
+                                  options={availableUnits.map((u) => ({ value: u, label: u }))}
                                   value={unitLabel}
-                                  onChange={(e) => {
-                                    const nextUnit = e.target.value
+                                  onValueChange={(nextUnit) => {
                                     setActiveLineKey(line.key)
                                     setLines((prev) =>
                                       prev.map((l) => (l.key === line.key ? { ...l, unit: nextUnit } : l))
                                     )
                                   }}
-                                  className="w-full px-2 py-1 text-[11px] font-medium border border-[#D9E0E8] rounded-lg bg-slate-50"
-                                >
-                                  {availableUnits.map((u) => (
-                                    <option key={u} value={u}>{u}</option>
-                                  ))}
-                                </select>
+                                  minMenuWidth={130}
+                                />
                               </div>
                             </div>
 
@@ -1970,18 +2089,16 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                       <label htmlFor="pur-method" className="text-[11px] font-semibold text-[#172B4D] mb-1">
                         Payment Method
                       </label>
-                      <select
+                      <AppDropdown<string>
                         id="pur-method"
+                        variant="simple"
+                        density="compact"
+                        ariaLabel="Payment Method"
+                        options={PURCHASE_PAYMENT_METHOD_OPTIONS}
                         value={paymentMethod}
-                        onChange={(e) => setPaymentMethod(e.target.value)}
-                        className="w-full px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white font-medium"
-                      >
-                        <option value="CASH">CASH</option>
-                        <option value="BANK">BANK</option>
-                        <option value="UPI">UPI</option>
-                        <option value="CREDIT">CREDIT</option>
-                        <option value="OTHER">OTHER</option>
-                      </select>
+                        onValueChange={(val) => setPaymentMethod(val)}
+                        minMenuWidth={160}
+                      />
                       <span className="mt-1 text-[11px] text-[#66758A]">Settlement mode</span>
                     </div>
                   </div>
@@ -2485,17 +2602,19 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
               onChange={(e) => setPurchaseSearch(e.target.value)}
               className="px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
             />
-            <select
-              aria-label="Filter purchase status"
+            <AppDropdown<string>
+              variant="simple"
+              density="compact"
+              ariaLabel="Filter purchase status"
+              options={PURCHASE_LEDGER_STATUS_OPTIONS}
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="RECEIVED">Received</option>
-              <option value="PENDING">Pending</option>
-              <option value="CANCELLED">Cancelled</option>
-            </select>
+              onValueChange={(val) => setStatusFilter(val)}
+              clearable
+              clearValue="ALL"
+              onClear={() => setStatusFilter("ALL")}
+              minMenuWidth={170}
+              triggerClassName="w-auto min-w-[135px]"
+            />
           </div>
         }
       >

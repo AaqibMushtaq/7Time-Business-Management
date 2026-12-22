@@ -23,7 +23,9 @@ import {
   UserCog,
   Store,
   PackagePlus,
-  Handshake
+  Handshake,
+  ReceiptText,
+  Lock
 } from "lucide-react"
 import { Button } from "../ui/button"
 import { UpdateNotificationBanner } from "../common/UpdateNotificationBanner"
@@ -37,6 +39,7 @@ interface NavItemDef {
   icon: any
   module?: ModuleKey
   adminOnly?: boolean
+  locked?: boolean
   isActiveMatch?: (pathname: string, search: string) => boolean
 }
 
@@ -86,6 +89,14 @@ const rawNavGroups: NavGroupDef[] = [
           pathname.startsWith("/shop/sales") &&
           !pathname.startsWith("/shop/sales/customers") &&
           !search.toUpperCase().includes("VIEW=CUSTOMERS"),
+      },
+      {
+        name: "All Shop Sales",
+        href: "/shop/all-sales",
+        icon: ReceiptText,
+        module: "shop_management",
+        locked: true,
+        isActiveMatch: (pathname) => pathname.startsWith("/shop/all-sales"),
       },
       {
         name: "Buying Dealers",
@@ -252,6 +263,12 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
                     >
                       <item.icon className={`mr-3 flex-shrink-0 h-4 w-4 transition-colors ${isActive ? "text-blue-600" : "text-slate-400 group-hover:text-slate-700"}`} aria-hidden="true" />
                       <span className="truncate">{item.name}</span>
+                      {item.locked && (
+                        <Lock
+                          className={`ml-auto h-3.5 w-3.5 shrink-0 ${isActive ? "text-blue-500" : "text-amber-500"}`}
+                          aria-label="Password protected"
+                        />
+                      )}
                     </Link>
                   )
                 })}
@@ -331,6 +348,7 @@ function getPageTitle(pathname: string, search = ""): string {
     if (pathname.startsWith("/shop/buying-dealers") || (pathname.startsWith("/shop/purchases") && viewParam === "DEALERS")) {
       return "Buying Dealers"
     }
+    if (pathname.startsWith("/shop/all-sales")) return "All Shop Sales"
     if (pathname.startsWith("/shop/sales")) return "Sales (Retail & Wholesale)"
     if (pathname.startsWith("/shop/purchases")) return "Buy & Add Stock"
     if (pathname.startsWith("/shop/inventory")) return "Shop Inventory"

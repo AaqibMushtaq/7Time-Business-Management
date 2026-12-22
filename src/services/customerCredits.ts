@@ -312,7 +312,7 @@ export async function getCustomerCredits(customerId?: string, workspace_id?: str
 /**
  * Fetch a single credit by ID with full details.
  */
-export async function getCustomerCreditById(id: string): Promise<CustomerCredit | null> {
+async function getCustomerCreditById(id: string): Promise<CustomerCredit | null> {
   const { data, error } = await supabase
     .from("customer_credits")
     .select(`
@@ -722,7 +722,7 @@ export async function allocatePaymentToCredits(
 /**
  * Fetch allocations for a specific payment or credit.
  */
-export async function getCustomerPaymentAllocations(
+async function getCustomerPaymentAllocations(
   paymentId?: string,
   creditId?: string
 ): Promise<CustomerPaymentAllocation[]> {

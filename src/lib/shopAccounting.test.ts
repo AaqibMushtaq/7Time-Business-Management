@@ -5,18 +5,29 @@ import {
   buildShopDealerProfileSummary,
   calculatePurchaseDraftTotals,
   calculateSaleDraftTotals,
+  classifyShopCustomers,
   computeCustomerReceivables,
   computeExpenseCategoryBreakdown,
   computeLineSellingMargin,
+  computeSaleLineFromAmount,
+  computeSaleLineFromQuantity,
   computeShopProfitSummary,
   computeSupplierPayables,
+  convertShopWeightUnit,
+  decodeShopSaleInvoiceNotes,
+  encodeShopSaleInvoiceNotes,
+  formatCustomerInvoiceQuantity,
   formatQuantityDisplay,
   getDefaultSellingRate,
+  isShopWeightUnit,
   multiplyQtyByRateINR,
   normalizePurchaseUnitLabel,
+  resolveShopCustomerPaymentSaleType,
   resolveShopDateRange,
+  sanitizeCounterInput,
   sanitizeDecimalInput,
   stepDecimalQuantity,
+  suggestShopInvoiceNumber,
   summarizeInventoryMetrics,
   summarizePurchaseDraftQuantities,
 } from "./shopAccounting"
@@ -883,5 +894,249 @@ describe("Lightweight Multi-Product Shop Accounting Helpers", () => {
     const settledSummary = buildExecutiveDashboardShopCardsSummary(undefined, { startDate: null, endDate: null })
     expect(settledSummary.buyingDealers.href).toBe("/shop/buying-dealers")
     expect(settledSummary.resellDealers.href).toBe("/shop/resell-dealers")
+  })
+
+  it("performs exact two-way g/Kg weight <-> ₹ money conversions and reconciles non-divisible amounts", () => {
+    expect(isShopWeightUnit("Kg")).toBe(true)
+    expect(isShopWeightUnit("gram")).toBe(true)
+    expect(isShopWeightUnit("Pcs")).toBe(false)
+
+    // g <-> Kg conversion without float drift
+    expect(convertShopWeightUnit(250, "g", "Kg")).toBe(0.25)
+    expect(convertShopWeightUnit(1.5, "Kg", "g")).toBe(1500)
+    expect(convertShopWeightUnit(0.29, "Kg", "g")).toBe(290)
+
+    // Weight -> Money: 250g at ₹680/Kg = 0.25 Kg * 680 = ₹170.00
+    const weightToMoney = computeSaleLineFromQuantity({
+      displayedQty: 250,
+      displayUnit: "g",
+      catalogUnit: "Kg",
+      sellingRate: 680,
+    })
+    expect(weightToMoney).toEqual({
+      baseQuantity: 0.25,
+      qtyInKg: 0.25,
+      qtyInGrams: 250,
+      lineTotal: 170,
+    })
+
+    // Divisible Money -> Weight: ₹180 at ₹600/Kg -> 300g / 0.30 Kg exact
+    const exactRev = computeSaleLineFromAmount({
+      targetAmount: 180,
+      catalogUnit: "Kg",
+      sellingRate: 600,
+    })
+    expect(exactRev).toEqual({
+      baseQuantity: 0.3,
+      displayQuantity: 300,
+      displayUnit: "g",
+      qtyInKg: 0.3,
+      qtyInGrams: 300,
+      reconciledAmount: 180,
+      wasAdjusted: false,
+    })
+
+    // >= 1 Kg switches display to Kg
+    const largeRev = computeSaleLineFromAmount({
+      targetAmount: 900,
+      catalogUnit: "Kg",
+      sellingRate: 600,
+    })
+    expect(largeRev).toMatchObject({
+      baseQuantity: 1.5,
+      displayQuantity: 1.5,
+      displayUnit: "Kg",
+      reconciledAmount: 900,
+      wasAdjusted: false,
+    })
+
+    // 6-decimal Money -> Weight exact billing: ₹100 at ₹300/Kg -> 0.333333 Kg (333.3 g) = ₹100.00 exact
+    const divisible6Dec = computeSaleLineFromAmount({
+      targetAmount: 100,
+      catalogUnit: "Kg",
+      sellingRate: 300,
+    })
+    expect(divisible6Dec).toEqual({
+      baseQuantity: 0.333333,
+      displayQuantity: 333.3,
+      displayUnit: "g",
+      qtyInKg: 0.333333,
+      qtyInGrams: 333.3,
+      reconciledAmount: 100,
+      wasAdjusted: false,
+    })
+
+    // Non-weight native unit conversion
+    const nonWeightRev = computeSaleLineFromAmount({
+      targetAmount: 260,
+      catalogUnit: "pcs",
+      sellingRate: 130,
+    })
+    expect(nonWeightRev).toEqual({
+      baseQuantity: 2,
+      displayQuantity: 2,
+      displayUnit: "Pcs",
+      qtyInKg: null,
+      qtyInGrams: null,
+      reconciledAmount: 260,
+      wasAdjusted: false,
+    })
+
+    // Customer-friendly invoice quantity formatting
+    expect(formatCustomerInvoiceQuantity(0.25, "Kg")).toBe("250 g")
+    expect(formatCustomerInvoiceQuantity(0.3, "Kg")).toBe("300 g")
+    expect(formatCustomerInvoiceQuantity(0.029412, "Kg")).toBe("29.4 g")
+    expect(formatCustomerInvoiceQuantity(0.073529, "Kg")).toBe("73.5 g")
+    expect(formatCustomerInvoiceQuantity(1.5, "Kg")).toBe("1.50 Kg")
+    expect(formatCustomerInvoiceQuantity(2, "pcs")).toBe("2 Pcs")
+
+    // Invoice numbering & note encoding round-trip
+    expect(suggestShopInvoiceNumber("2026-12-21", [{ sale_date: "2026-12-21" }])).toBe("INV-20261221-002")
+    const encoded = encodeShopSaleInvoiceNotes("INV-20261221-002", "Urgent")
+    expect(encoded).toBe("[Invoice: INV-20261221-002] Urgent")
+    expect(decodeShopSaleInvoiceNotes(encoded)).toEqual({
+      invoiceNumber: "INV-20261221-002",
+      cleanNotes: "Urgent",
+    })
+
+    // Counter draft sanitizer keeps raw decimals without cursor jumps
+    expect(sanitizeCounterInput("")).toBe("")
+    expect(sanitizeCounterInput(".")).toBe(".")
+    expect(sanitizeCounterInput(".25", 4)).toBe(".25")
+    expect(sanitizeCounterInput("100.12345", 4)).toBe("100.1234")
+    expect(sanitizeCounterInput("70abc.55", 2)).toBe("70.55")
+
+    // Exact 6-decimal DB reconciliation for ₹20, ₹50, ₹70 at ₹680/Kg + preferred display unit toggle without NaN
+    const dates20 = computeSaleLineFromAmount({
+      targetAmount: 20,
+      catalogUnit: "Kg",
+      sellingRate: 680,
+    })
+    expect(dates20).toEqual({
+      baseQuantity: 0.029412,
+      displayQuantity: 29.4,
+      displayUnit: "g",
+      qtyInKg: 0.029412,
+      qtyInGrams: 29.4,
+      reconciledAmount: 20,
+      wasAdjusted: false,
+    })
+
+    const dates50 = computeSaleLineFromAmount({
+      targetAmount: 50,
+      catalogUnit: "Kg",
+      sellingRate: 680,
+    })
+    expect(dates50).toEqual({
+      baseQuantity: 0.073529,
+      displayQuantity: 73.5,
+      displayUnit: "g",
+      qtyInKg: 0.073529,
+      qtyInGrams: 73.5,
+      reconciledAmount: 50,
+      wasAdjusted: false,
+    })
+
+    const datesAuto = computeSaleLineFromAmount({
+      targetAmount: 70,
+      catalogUnit: "Kg",
+      sellingRate: 680,
+    })
+    expect(datesAuto).toEqual({
+      baseQuantity: 0.102941,
+      displayQuantity: 102.9,
+      displayUnit: "g",
+      qtyInKg: 0.102941,
+      qtyInGrams: 102.9,
+      reconciledAmount: 70,
+      wasAdjusted: false,
+    })
+
+    const datesLockedKg = computeSaleLineFromAmount({
+      targetAmount: 70,
+      catalogUnit: "Kg",
+      sellingRate: 680,
+      preferredWeightUnit: "Kg",
+    })
+    expect(datesLockedKg).toMatchObject({
+      baseQuantity: 0.102941,
+      displayQuantity: 0.102941,
+      displayUnit: "Kg",
+      reconciledAmount: 70,
+      wasAdjusted: false,
+    })
+
+    const clearedPref = computeSaleLineFromAmount({
+      targetAmount: 0,
+      catalogUnit: "Kg",
+      sellingRate: 680,
+      preferredWeightUnit: "g",
+    })
+    expect(clearedPref).toEqual({
+      baseQuantity: 0,
+      displayQuantity: 0,
+      displayUnit: "g",
+      qtyInKg: 0,
+      qtyInGrams: 0,
+      reconciledAmount: 0,
+      wasAdjusted: false,
+    })
+
+    // Buyer classification (Wholesale vs Retail) & payment record attribution
+    const buyers: ShopCustomer[] = [
+      { id: "c-wh", workspace_id: "ws1", name: "Bulk Dealer", opening_balance: 0, is_active: true },
+      { id: "c-rt", workspace_id: "ws1", name: "Walk-in Regular", opening_balance: 0, is_active: true },
+      { id: "c-new-wh", workspace_id: "ws1", name: "New Wholesaler", notes: "Wholesale Resell Dealer", opening_balance: 0, is_active: true },
+    ]
+    const buyerSales: ShopSale[] = [
+      {
+        id: "s-w1",
+        workspace_id: "ws1",
+        sale_type: "WHOLESALE",
+        customer_id: "c-wh",
+        sale_date: "2026-12-10",
+        status: "COMPLETED",
+        total_amount: 1200,
+        total_cost: 900,
+        amount_paid: 200,
+        balance_due: 1000,
+        payment_status: "PARTIAL",
+        payment_method: "CREDIT",
+      },
+      {
+        id: "s-r1",
+        workspace_id: "ws1",
+        sale_type: "RETAIL",
+        customer_id: "c-rt",
+        sale_date: "2026-12-11",
+        status: "COMPLETED",
+        total_amount: 300,
+        total_cost: 200,
+        amount_paid: 300,
+        balance_due: 0,
+        payment_status: "PAID",
+        payment_method: "CASH",
+      },
+    ]
+    const classMap = classifyShopCustomers(buyers, buyerSales)
+    expect(classMap.get("c-wh")).toMatchObject({ primaryType: "WHOLESALE", hasWholesale: true, hasRetail: false })
+    expect(classMap.get("c-rt")).toMatchObject({ primaryType: "RETAIL", hasWholesale: false, hasRetail: true })
+    expect(classMap.get("c-new-wh")).toMatchObject({ primaryType: "WHOLESALE", hasWholesale: true, hasRetail: false })
+
+    const saleMap = new Map(buyerSales.map((s) => [s.id, s]))
+    expect(
+      resolveShopCustomerPaymentSaleType(
+        { id: "p-linked", workspace_id: "ws1", record_type: "CUSTOMER_PAYMENT", record_date: "2026-12-12", customer_id: "c-rt", sale_id: "s-w1", amount: 200, status: "ACTIVE" },
+        saleMap,
+        classMap
+      )
+    ).toBe("WHOLESALE")
+    expect(
+      resolveShopCustomerPaymentSaleType(
+        { id: "p-gen", workspace_id: "ws1", record_type: "CUSTOMER_PAYMENT", record_date: "2026-12-12", customer_id: "c-wh", sale_id: null, amount: 500, status: "ACTIVE" },
+        saleMap,
+        classMap
+      )
+    ).toBe("WHOLESALE")
   })
 })

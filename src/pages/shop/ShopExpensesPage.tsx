@@ -28,6 +28,40 @@ import type { ShopExpense, ShopExpenseCategory } from "@/types/shop"
 import { downloadCSV } from "@/lib/utils"
 import { ShopSubNav } from "./components/ShopSubNav"
 import { ShopDeleteConfirmDialog, ShopInlineActionError } from "./components/ShopDeleteConfirmDialog"
+import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
+
+const EXPENSE_CATEGORY_FORM_OPTIONS: AppDropdownOption<string>[] = [
+  "Shop rent",
+  "Electricity",
+  "Transportation",
+  "Staff expenses",
+  "Maintenance",
+  "Other expenses",
+].map((c) => ({ value: c, label: c }))
+
+const EXPENSE_CATEGORY_FILTER_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "ALL", label: "All Categories" },
+  ...EXPENSE_CATEGORY_FORM_OPTIONS,
+]
+
+const EXPENSE_FORM_STATUS_OPTIONS: AppDropdownOption<"PAID" | "UNPAID">[] = [
+  { value: "PAID", label: "Paid", metaTone: "emerald" },
+  { value: "UNPAID", label: "Unpaid", metaTone: "amber" },
+]
+
+const EXPENSE_METHOD_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "CASH", label: "CASH" },
+  { value: "UPI", label: "UPI" },
+  { value: "BANK", label: "BANK" },
+  { value: "OTHER", label: "OTHER" },
+]
+
+const EXPENSE_LEDGER_STATUS_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "ALL", label: "All Statuses" },
+  { value: "PAID", label: "Paid" },
+  { value: "UNPAID", label: "Unpaid" },
+  { value: "CANCELLED", label: "Cancelled" },
+]
 
 const CATEGORIES: ShopExpenseCategory[] = [
   "Shop rent",
@@ -230,11 +264,15 @@ export default function ShopExpensesPage({ embedded = false }: { embedded?: bool
             </div>
             <div>
               <label htmlFor="exp-cat" className="block font-semibold mb-1">Category</label>
-              <select id="exp-cat" value={category} onChange={(e) => setCategory(e.target.value)} className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white">
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+              <AppDropdown<string>
+                id="exp-cat"
+                variant="simple"
+                searchable
+                ariaLabel="Category"
+                options={CATEGORIES.map((c) => ({ value: c, label: c }))}
+                value={category}
+                onValueChange={(val) => setCategory(val)}
+              />
             </div>
             <div>
               <label htmlFor="exp-amt" className="block font-semibold mb-1">Amount (₹)</label>
@@ -242,10 +280,16 @@ export default function ShopExpensesPage({ embedded = false }: { embedded?: bool
             </div>
             <div>
               <label htmlFor="exp-status" className="block font-semibold mb-1">Payment Status</label>
-              <select id="exp-status" value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value as "PAID" | "UNPAID")} className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white">
-                <option value="PAID">Paid</option>
-                <option value="UNPAID">Unpaid</option>
-              </select>
+              <AppDropdown<"PAID" | "UNPAID">
+                id="exp-status"
+                variant="simple"
+                density="compact"
+                ariaLabel="Payment Status"
+                options={EXPENSE_FORM_STATUS_OPTIONS}
+                value={paymentStatus}
+                onValueChange={(val) => setPaymentStatus(val)}
+                minMenuWidth={160}
+              />
             </div>
           </div>
 
@@ -256,12 +300,16 @@ export default function ShopExpensesPage({ embedded = false }: { embedded?: bool
             </div>
             <div>
               <label htmlFor="exp-method" className="block font-semibold mb-1">Payment Method</label>
-              <select id="exp-method" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white">
-                <option value="CASH">CASH</option>
-                <option value="UPI">UPI</option>
-                <option value="BANK">BANK</option>
-                <option value="OTHER">OTHER</option>
-              </select>
+              <AppDropdown<string>
+                id="exp-method"
+                variant="simple"
+                density="compact"
+                ariaLabel="Payment Method"
+                options={EXPENSE_METHOD_OPTIONS}
+                value={paymentMethod}
+                onValueChange={(val) => setPaymentMethod(val)}
+                minMenuWidth={160}
+              />
             </div>
             <div>
               <label htmlFor="exp-notes" className="block font-semibold mb-1">Notes (Optional)</label>
@@ -332,28 +380,32 @@ export default function ShopExpensesPage({ embedded = false }: { embedded?: bool
               onChange={(e) => setSearchQuery(e.target.value)}
               className="px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
             />
-            <select
-              aria-label="Filter expenses by category"
+            <AppDropdown<string>
+              variant="simple"
+              density="compact"
+              ariaLabel="Filter expenses by category"
+              options={EXPENSE_CATEGORY_FILTER_OPTIONS}
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-            >
-              <option value="ALL">All Categories</option>
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter expenses by status"
+              onValueChange={(val) => setCategoryFilter(val)}
+              clearable
+              clearValue="ALL"
+              onClear={() => setCategoryFilter("ALL")}
+              minMenuWidth={190}
+              triggerClassName="w-auto min-w-[140px]"
+            />
+            <AppDropdown<string>
+              variant="simple"
+              density="compact"
+              ariaLabel="Filter expenses by status"
+              options={EXPENSE_LEDGER_STATUS_OPTIONS}
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="PAID">Paid</option>
-              <option value="UNPAID">Unpaid</option>
-              <option value="CANCELLED">Cancelled</option>
-            </select>
+              onValueChange={(val) => setStatusFilter(val)}
+              clearable
+              clearValue="ALL"
+              onClear={() => setStatusFilter("ALL")}
+              minMenuWidth={165}
+              triggerClassName="w-auto min-w-[130px]"
+            />
           </div>
         }
       >

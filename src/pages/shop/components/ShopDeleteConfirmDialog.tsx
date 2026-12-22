@@ -1,10 +1,10 @@
 import { X } from "lucide-react"
 import { ConfirmDialog } from "@/components/shared"
 
-export const SHOP_DELETE_CANCELLED_MESSAGE =
+const SHOP_DELETE_CANCELLED_MESSAGE =
   "Permanently delete this cancelled entry? Stock was already restored."
 
-export const SHOP_DELETE_ACTIVE_MESSAGE =
+const SHOP_DELETE_ACTIVE_MESSAGE =
   "Permanently delete this entry? Linked Shop stock and payment records will be reversed."
 
 export interface ShopDeleteConfirmDialogProps {

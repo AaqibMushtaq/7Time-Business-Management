@@ -24,6 +24,7 @@ import { ShopErrorState } from "./components/ShopErrorState"
 import { ShopPaginationBar } from "./components/ShopPaginationBar"
 import { useShopPagination } from "./components/useShopPagination"
 import { ShopSubNav } from "./components/ShopSubNav"
+import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
 import {
   ShopBuiltInPriceCalculator,
   type AppliedPriceValues,
@@ -52,6 +53,15 @@ type StockFilter = "ALL" | "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK"
 type ViewMode = "CARDS" | "LIST"
 
 const UNIT_OPTIONS = ["pcs", "Kg", "g", "L", "mL", "bottle", "jar", "pack", "box", "tin", "carton", "unit"]
+
+const INV_CATEGORY_DROPDOWN_OPTIONS: AppDropdownOption<string>[] = BUSINESS_CATEGORIES.map((c) => ({
+  value: c.name,
+  label: c.name,
+}))
+const INV_UNIT_DROPDOWN_OPTIONS: AppDropdownOption<string>[] = UNIT_OPTIONS.map((u) => ({
+  value: u,
+  label: u,
+}))
 
 interface ShopInventoryCatalogItem {
   key: string
@@ -851,18 +861,41 @@ export default function ShopInventoryPage() {
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
             <div>
               <label htmlFor="inv-prod" className="block font-semibold mb-1">Product</label>
-              <select
+              <AppDropdown<string>
                 id="inv-prod"
+                variant="rich"
+                ariaLabel="Product"
+                mobileTitle="Select Product"
+                placeholder="Select product..."
+                searchPlaceholder="Search product or unit..."
+                options={bundle.products.map((p) => {
+                  const stockRow = bundle.inventory.find((i) => i.product_id === p.id)
+                  const qty = stockRow ? Number(stockRow.quantity_on_hand || 0) : 0
+                  return {
+                    value: p.id,
+                    label: p.name,
+                    subtitle: p.category || "Shop Product",
+                    imageUrl: p.image_url,
+                    stockText: `${qty} ${p.unit} in stock`,
+                    stockTone: qty > 0 ? "emerald" : "neutral",
+                    keywords: p.unit,
+                  }
+                })}
                 value={selectedProdId}
-                onChange={(e) => handleSelectProduct(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white"
-                required
-              >
-                <option value="">Select product...</option>
-                {bundle.products.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>
-                ))}
-              </select>
+                onValueChange={(val) => handleSelectProduct(val)}
+                clearable
+                clearValue=""
+                onClear={() => handleSelectProduct("")}
+                renderOptionThumb={(opt) => (
+                  <ShopProductImage
+                    name={opt.label}
+                    imageUrl={opt.imageUrl}
+                    category={opt.subtitle}
+                    className="w-8 h-8 rounded-lg border border-[#E2E8F0] shrink-0"
+                    fallbackClassName="w-5 h-5"
+                  />
+                )}
+              />
             </div>
             <div>
               <label htmlFor="inv-qty" className="block font-semibold mb-1">Quantity On Hand</label>
@@ -978,50 +1011,58 @@ export default function ShopInventoryPage() {
                     <label htmlFor="edit-shop-cat" className="block font-semibold text-[#172B4D] mb-1">
                       Category
                     </label>
-                    <select
+                    <AppDropdown<string>
                       id="edit-shop-cat"
+                      variant="simple"
+                      searchable
+                      ariaLabel="Category"
+                      options={INV_CATEGORY_DROPDOWN_OPTIONS}
                       value={editCategory}
-                      onChange={(e) => setEditCategory(e.target.value)}
-                      className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white"
-                    >
-                      {BUSINESS_CATEGORIES.map((c) => (
-                        <option key={c.id} value={c.name}>{c.name}</option>
-                      ))}
-                    </select>
+                      onValueChange={(val) => setEditCategory(val)}
+                    />
                   </div>
                   <div>
                     <label htmlFor="edit-shop-unit" className="block font-semibold text-[#172B4D] mb-1">
                       Unit
                     </label>
-                    <select
+                    <AppDropdown<string>
                       id="edit-shop-unit"
+                      variant="simple"
+                      density="compact"
+                      ariaLabel="Unit"
+                      options={
+                        UNIT_OPTIONS.includes(editUnit)
+                          ? INV_UNIT_DROPDOWN_OPTIONS
+                          : [{ value: editUnit, label: editUnit }, ...INV_UNIT_DROPDOWN_OPTIONS]
+                      }
                       value={editUnit}
-                      onChange={(e) => setEditUnit(e.target.value)}
-                      className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white"
-                    >
-                      {!UNIT_OPTIONS.includes(editUnit) && (
-                        <option value={editUnit}>{editUnit}</option>
-                      )}
-                      {UNIT_OPTIONS.map((u) => (
-                        <option key={u} value={u}>{u}</option>
-                      ))}
-                    </select>
+                      onValueChange={(val) => setEditUnit(val)}
+                      minMenuWidth={160}
+                    />
                   </div>
                   <div className="sm:col-span-2">
                     <label htmlFor="edit-shop-dealer" className="block font-semibold text-[#172B4D] mb-1">
                       Buying Dealer (Supplier)
                     </label>
-                    <select
+                    <AppDropdown<string>
                       id="edit-shop-dealer"
+                      variant="entity"
+                      ariaLabel="Buying Dealer (Supplier)"
+                      placeholder="Select supplier..."
+                      searchPlaceholder="Search supplier..."
+                      options={bundle.dealers.map((d) => ({
+                        value: d.id,
+                        label: d.name,
+                        subtitle: d.phone || undefined,
+                        badges: [{ label: "SUPPLIER", tone: "indigo" }],
+                        keywords: `${d.phone || ""} ${d.notes || ""}`,
+                      }))}
                       value={editDealerId}
-                      onChange={(e) => setEditDealerId(e.target.value)}
-                      className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white"
-                    >
-                      <option value="">Select supplier...</option>
-                      {bundle.dealers.map((d) => (
-                        <option key={d.id} value={d.id}>{d.name}</option>
-                      ))}
-                    </select>
+                      onValueChange={(val) => setEditDealerId(val)}
+                      clearable
+                      clearValue=""
+                      onClear={() => setEditDealerId("")}
+                    />
                   </div>
                 </div>
 

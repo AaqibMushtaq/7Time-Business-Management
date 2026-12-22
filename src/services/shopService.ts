@@ -10,6 +10,7 @@ import {
   resolveShopDateRange,
   roundINR,
   roundQty,
+  roundQty6,
   summarizeInventoryMetrics,
 } from "@/lib/shopAccounting"
 import type {
@@ -151,7 +152,7 @@ function extractMissingObjectName(message: string): string | undefined {
   return fnMatch?.[1]
 }
 
-export function formatShopSupabaseError(error: {
+function formatShopSupabaseError(error: {
   code?: string
   message?: string
   details?: string | null
@@ -330,7 +331,7 @@ function assertShopSchemaReady(): void {
   if (cachedSchemaBlocker) throw cachedSchemaBlocker
 }
 
-export async function checkShopDatabaseAvailability(workspaceId: string): Promise<void> {
+async function checkShopDatabaseAvailability(workspaceId: string): Promise<void> {
   const wsId = requireWorkspaceId(workspaceId)
   if (cachedSchemaBlocker) throw cachedSchemaBlocker
   if (!pendingSchemaCheck) {
@@ -868,7 +869,7 @@ export async function saveShopSale(input: SaveShopSaleInput): Promise<string> {
     p_notes: input.notes?.trim() || null,
     p_items: input.items.map((it) => ({
       product_id: it.product_id,
-      quantity: roundQty(Number(it.quantity)),
+      quantity: roundQty6(Number(it.quantity)),
       selling_price: roundINR(Number(it.selling_price)),
       ...(it.unit_cost !== undefined ? { unit_cost: roundINR(Number(it.unit_cost)) } : {}),
       notes: it.notes?.trim() || null,
@@ -1108,6 +1109,8 @@ export async function deleteShopRecord(workspaceId: string, recordId: string): P
 
 export interface ShopSalesPeriodSnapshot {
   totalSales: number
+  retailSales: number
+  wholesaleSales: number
   totalCost: number
   grossProfit: number
   recognizedExpenses: number
@@ -1132,12 +1135,23 @@ export function computeShopSalesSnapshots(
       startDate,
       endDate,
     })
-    const salesCount = bundle.sales.filter(
+    const completedInRange = bundle.sales.filter(
       (s) =>
         s.status === "COMPLETED" &&
         (saleTypeFilter === "ALL" || s.sale_type === saleTypeFilter) &&
         isDateWithinRange(s.sale_date, startDate, endDate)
-    ).length
+    )
+    const retailSales = roundINR(
+      completedInRange
+        .filter((s) => s.sale_type === "RETAIL")
+        .reduce((acc, s) => roundINR(acc + Number(s.total_amount || 0)), 0)
+    )
+    const wholesaleSales = roundINR(
+      completedInRange
+        .filter((s) => s.sale_type === "WHOLESALE")
+        .reduce((acc, s) => roundINR(acc + Number(s.total_amount || 0)), 0)
+    )
+    const salesCount = completedInRange.length
     const marginPercent =
       summary.grossSalesRevenue > 0
         ? roundINR((summary.grossProfit / summary.grossSalesRevenue) * 100)
@@ -1145,6 +1159,8 @@ export function computeShopSalesSnapshots(
 
     return {
       totalSales: summary.grossSalesRevenue,
+      retailSales,
+      wholesaleSales,
       totalCost: summary.totalCost,
       grossProfit: summary.grossProfit,
       recognizedExpenses: summary.recognizedExpenses,
@@ -1468,10 +1484,19 @@ export type ShopCSVReportType =
   | "SHOP_EXPENSES"
   | "SHOP_PROFIT_AND_CAPITAL"
 
-export function buildShopReportCSV(type: ShopCSVReportType, bundle: ShopWorkspaceBundle): string {
+export function buildShopReportCSV(
+  type: ShopCSVReportType,
+  bundle: ShopWorkspaceBundle,
+  options?: { saleTypeFilter?: ShopSaleTypeFilter }
+): string {
   if (type === "SHOP_SALES") {
     const header = "ID,Date,Type,Customer,Items,Total,Cost,Profit,PaidAtSale,Method,Status,PaymentStatus,Notes"
-    const rows = bundle.sales.map((s) => {
+    const activeFilter = options?.saleTypeFilter || "ALL"
+    const targetSales =
+      activeFilter === "ALL"
+        ? bundle.sales
+        : bundle.sales.filter((s) => s.sale_type === activeFilter)
+    const rows = targetSales.map((s) => {
       const itemsSummary = (s.items || [])
         .map((i) => `${i.product?.name || i.product_id} (${i.quantity} @ ${i.selling_price})`)
         .join("; ")

@@ -228,7 +228,7 @@ export function getProductImageUrl(product: { name: string; image_url?: string |
 
 export type StockStatus = "in_stock" | "low_stock" | "out_of_stock"
 
-export const LOW_STOCK_THRESHOLD = 2
+const LOW_STOCK_THRESHOLD = 2
 
 export function getProductStockStatus(stock: number): {
   status: StockStatus

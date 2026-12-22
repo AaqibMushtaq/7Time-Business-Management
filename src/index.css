@@ -172,3 +172,31 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Clean invoice print view supporting native browser Save as PDF */
+@media print {
+  body[data-shop-printing="true"] aside,
+  body[data-shop-printing="true"] header,
+  body[data-shop-printing="true"] .shop-no-print {
+    display: none !important;
+  }
+  body[data-shop-printing="true"] * {
+    visibility: hidden;
+  }
+  body[data-shop-printing="true"] [data-shop-invoice-print-target="true"],
+  body[data-shop-printing="true"] [data-shop-invoice-print-target="true"] * {
+    visibility: visible;
+  }
+  body[data-shop-printing="true"] [data-shop-invoice-print-target="true"] {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    padding: 16px;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+}
