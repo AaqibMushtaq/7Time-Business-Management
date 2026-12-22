@@ -33,11 +33,11 @@ export function SectionCard({
       {hasHeader && (
         <CardHeader
           className={cn(
-            "border-b border-[#D9E0E8] bg-[#F8F7F2]/60 py-4 px-5 sm:px-6 flex flex-row items-center justify-between gap-3 space-y-0",
+            "border-b border-[#D9E0E8] bg-[#F8F7F2]/60 py-4 px-5 sm:px-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 space-y-0 min-w-0",
             headerClassName
           )}
         >
-          <div className="space-y-0.5">
+          <div className="space-y-0.5 min-w-0 flex-1">
             {title && (
               <CardTitle className="flex items-center gap-2 text-base sm:text-lg font-bold text-[#172B4D]">
                 {Icon && <Icon className="h-5 w-5 text-[#2563EB] shrink-0" />}
@@ -50,7 +50,7 @@ export function SectionCard({
               </CardDescription>
             )}
           </div>
-          {action && <div className="shrink-0">{action}</div>}
+          {action && <div className="shrink-0 max-w-full">{action}</div>}
         </CardHeader>
       )}
       <CardContent className={cn(noPadding ? "p-0" : "p-5 sm:p-6", contentClassName)}>

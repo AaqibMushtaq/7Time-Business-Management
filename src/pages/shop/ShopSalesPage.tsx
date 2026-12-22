@@ -2612,95 +2612,19 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
         <div className="space-y-4">
           {customerFormCard}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-            <div className="lg:col-span-2 space-y-4">
-              <SectionCard
-                title="Resell Dealers & Customer Receivables"
-                description="Wholesale resell buyers & Shop customers with receivables and sales history (isolated from Personal Ledger & legacy wholesale)"
-                action={
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-[#52627A]">Type:</span>
-                      <div
-                        className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5"
-                        role="group"
-                        aria-label="Filter Resell Dealers by Type"
-                      >
-                        {(
-                          [
-                            { id: "ALL", label: `All (${customerReceivables?.typeCounts.all ?? 0})` },
-                            { id: "WHOLESALE", label: `Wholesale (${customerReceivables?.typeCounts.wholesale ?? 0})` },
-                            { id: "RETAIL", label: `Retail (${customerReceivables?.typeCounts.retail ?? 0})` },
-                          ] as Array<{ id: ShopSaleTypeFilter; label: string }>
-                        ).map((pill) => {
-                          const active = customerTypeFilter === pill.id
-                          return (
-                            <button
-                              key={pill.id}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setCustomerTypeFilter(pill.id)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                                active
-                                  ? pill.id === "WHOLESALE"
-                                    ? "bg-indigo-600 text-white"
-                                    : pill.id === "RETAIL"
-                                      ? "bg-[#0284C7] text-white"
-                                      : "bg-[#172B4D] text-white"
-                                  : "text-[#52627A] hover:text-[#172B4D]"
-                              }`}
-                            >
-                              {pill.label}
-                            </button>
-                          )
-                        })}
-                      </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start min-w-0">
+            <div className="lg:col-span-2 space-y-4 min-w-0">
+              <SectionCard className="min-w-0">
+                <div className="flex flex-col gap-3 min-w-0 pb-4 mb-4 border-b border-[#D9E0E8]">
+                  <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h3 className="text-base sm:text-lg font-bold text-[#172B4D] leading-snug">
+                        Resell Dealers &amp; Customer Receivables
+                      </h3>
+                      <p className="text-xs text-[#52627A]">
+                        Wholesale resell buyers &amp; Shop customers with receivables and sales history
+                      </p>
                     </div>
-
-                    <div
-                      className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5"
-                      role="group"
-                      aria-label="Filter Resell Dealers by Balance"
-                    >
-                      {(
-                        [
-                          { id: "ALL", label: `All (${customerReceivables?.counts.all ?? 0})` },
-                          { id: "OWED", label: `Owes Me (${customerReceivables?.counts.owed ?? 0})` },
-                          { id: "SETTLED", label: `Settled (${customerReceivables?.counts.settled ?? 0})` },
-                        ] as Array<{ id: ShopBalancePartyFilter; label: string }>
-                      ).map((pill) => {
-                        const active = customerBalanceFilter === pill.id
-                        return (
-                          <button
-                            key={pill.id}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => setCustomerBalanceFilter(pill.id)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                              active
-                                ? pill.id === "OWED"
-                                  ? "bg-amber-600 text-white"
-                                  : pill.id === "SETTLED"
-                                    ? "bg-emerald-600 text-white"
-                                    : "bg-[#172B4D] text-white"
-                                : "text-[#52627A] hover:text-[#172B4D]"
-                            }`}
-                          >
-                            {pill.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-
-                    <input
-                      type="search"
-                      aria-label="Search resell dealers"
-                      placeholder="Search resell dealers..."
-                      value={customerSearch}
-                      onChange={(e) => setCustomerSearch(e.target.value)}
-                      className="px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-                    />
-
                     {canWriteShop && (
                       <button
                         type="button"
@@ -2713,14 +2637,103 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                           setCustBuyerType("WHOLESALE")
                           setShowCustomerForm((v) => !v)
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-semibold cursor-pointer"
+                        className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-semibold cursor-pointer"
                       >
-                        <UserPlus className="w-3.5 h-3.5" /> + Add Dealer
+                        <UserPlus className="w-3.5 h-3.5 shrink-0" /> + Add Dealer
                       </button>
                     )}
                   </div>
-                }
-              >
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[11px] font-semibold text-[#52627A] whitespace-nowrap">Type:</span>
+                        <div
+                          className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5 overflow-x-auto max-w-full"
+                          role="group"
+                          aria-label="Filter Resell Dealers by Type"
+                        >
+                          {(
+                            [
+                              { id: "ALL", label: `All (${customerReceivables?.typeCounts.all ?? 0})` },
+                              { id: "WHOLESALE", label: `Wholesale (${customerReceivables?.typeCounts.wholesale ?? 0})` },
+                              { id: "RETAIL", label: `Retail (${customerReceivables?.typeCounts.retail ?? 0})` },
+                            ] as Array<{ id: ShopSaleTypeFilter; label: string }>
+                          ).map((pill) => {
+                            const active = customerTypeFilter === pill.id
+                            return (
+                              <button
+                                key={pill.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setCustomerTypeFilter(pill.id)}
+                                className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                                  active
+                                    ? pill.id === "WHOLESALE"
+                                      ? "bg-indigo-600 text-white"
+                                      : pill.id === "RETAIL"
+                                        ? "bg-[#0284C7] text-white"
+                                        : "bg-[#172B4D] text-white"
+                                    : "text-[#52627A] hover:text-[#172B4D]"
+                                }`}
+                              >
+                                {pill.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="hidden sm:block h-5 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+
+                      <div
+                        className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5 overflow-x-auto max-w-full"
+                        role="group"
+                        aria-label="Filter Resell Dealers by Balance"
+                      >
+                        {(
+                          [
+                            { id: "ALL", label: `All (${customerReceivables?.counts.all ?? 0})` },
+                            { id: "OWED", label: `Owes Me (${customerReceivables?.counts.owed ?? 0})` },
+                            { id: "SETTLED", label: `Settled (${customerReceivables?.counts.settled ?? 0})` },
+                          ] as Array<{ id: ShopBalancePartyFilter; label: string }>
+                        ).map((pill) => {
+                          const active = customerBalanceFilter === pill.id
+                          return (
+                            <button
+                              key={pill.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setCustomerBalanceFilter(pill.id)}
+                              className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                                active
+                                  ? pill.id === "OWED"
+                                    ? "bg-amber-600 text-white"
+                                    : pill.id === "SETTLED"
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-[#172B4D] text-white"
+                                  : "text-[#52627A] hover:text-[#172B4D]"
+                              }`}
+                            >
+                              {pill.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="w-full sm:w-auto sm:min-w-[200px] lg:w-56">
+                      <input
+                        type="search"
+                        aria-label="Search resell dealers"
+                        placeholder="Search resell dealers..."
+                        value={customerSearch}
+                        onChange={(e) => setCustomerSearch(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
                 {customerPagination.pageItems.length === 0 ? (
                   <p className="text-xs text-[#66758A]">No matching buyers found.</p>
                 ) : (
@@ -2873,11 +2886,12 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
               </SectionCard>
 
               <SectionCard
+                className="min-w-0"
                 title={`Customer Payment Records (${customerPaymentRecordSummary.filtered.length})`}
                 description="Collections linked to Wholesale and Retail invoices or general buyer settlements"
                 action={
                   <div
-                    className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5"
+                    className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5 overflow-x-auto max-w-full"
                     role="group"
                     aria-label="Filter Customer Payment Records by Type"
                   >
@@ -2895,7 +2909,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                           type="button"
                           aria-pressed={active}
                           onClick={() => setPaymentRecordTypeFilter(pill.id)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                          className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
                             active
                               ? pill.id === "WHOLESALE"
                                 ? "bg-indigo-600 text-white"

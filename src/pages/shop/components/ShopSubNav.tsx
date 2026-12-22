@@ -77,7 +77,7 @@ export function ShopSubNav() {
 
   return (
     <div
-      className="flex items-center gap-1.5 overflow-x-auto md:flex-wrap md:overflow-visible pb-2 border-b border-[#D9E0E8]"
+      className="flex items-center gap-1.5 overflow-x-auto snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap md:overflow-visible pb-2 border-b border-[#D9E0E8]"
       role="navigation"
       aria-label="Shop Management tabs"
     >
@@ -89,7 +89,7 @@ export function ShopSubNav() {
             key={tab.href}
             to={tab.href}
             className={cn(
-              "inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold whitespace-nowrap transition-colors border shrink-0",
+              "inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold whitespace-nowrap transition-colors border shrink-0 snap-start",
               active
                 ? "bg-[#2563EB] text-white border-[#2563EB] shadow-2xs"
                 : "bg-white text-[#52627A] border-[#D9E0E8] hover:bg-slate-50 hover:text-[#172B4D]"

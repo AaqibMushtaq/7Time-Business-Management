@@ -25,6 +25,7 @@ import { ShopPaginationBar } from "./components/ShopPaginationBar"
 import { useShopPagination } from "./components/useShopPagination"
 import { ShopSubNav } from "./components/ShopSubNav"
 import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
+import { QuantityInput } from "@/components/ui/QuantityInput"
 import {
   ShopBuiltInPriceCalculator,
   type AppliedPriceValues,
@@ -899,14 +900,16 @@ export default function ShopInventoryPage() {
             </div>
             <div>
               <label htmlFor="inv-qty" className="block font-semibold mb-1">Quantity On Hand</label>
-              <input
+              <QuantityInput
                 id="inv-qty"
-                type="number"
-                step="0.01"
-                min="0"
+                compact
+                ariaLabel="Quantity On Hand"
                 value={qtyInput}
-                onChange={(e) => setQtyInput(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl font-mono"
+                onValueChange={setQtyInput}
+                unit={selectedProdId ? (bundle.products.find((p) => p.id === selectedProdId)?.unit || undefined) : undefined}
+                showUnitBadge={Boolean(selectedProdId && bundle.products.find((p) => p.id === selectedProdId)?.unit)}
+                maxDecimals={6}
+                placeholder="0.50"
                 required
               />
             </div>
@@ -928,7 +931,8 @@ export default function ShopInventoryPage() {
               <input
                 id="inv-thresh"
                 type="number"
-                step="0.01"
+                inputMode="decimal"
+                step="any"
                 min="0"
                 value={thresholdInput}
                 onChange={(e) => setThresholdInput(e.target.value)}
@@ -1133,14 +1137,16 @@ export default function ShopInventoryPage() {
                       <label htmlFor="edit-shop-qty" className="block font-semibold text-[#172B4D] mb-1">
                         Shop Stock Qty
                       </label>
-                      <input
+                      <QuantityInput
                         id="edit-shop-qty"
-                        type="number"
-                        step="0.01"
-                        min="0"
+                        compact
+                        ariaLabel="Shop Stock Qty"
                         value={editQtyOnHand}
-                        onChange={(e) => setEditQtyOnHand(e.target.value)}
-                        className="w-full px-2.5 py-1.5 border border-[#D9E0E8] rounded-lg font-mono bg-white"
+                        onValueChange={setEditQtyOnHand}
+                        unit={editUnit || undefined}
+                        showUnitBadge={Boolean(editUnit)}
+                        maxDecimals={6}
+                        placeholder="0.50"
                         required
                       />
                     </div>
@@ -1151,7 +1157,8 @@ export default function ShopInventoryPage() {
                       <input
                         id="edit-shop-thresh"
                         type="number"
-                        step="0.01"
+                        inputMode="decimal"
+                        step="any"
                         min="0"
                         value={editThreshold}
                         onChange={(e) => setEditThreshold(e.target.value)}

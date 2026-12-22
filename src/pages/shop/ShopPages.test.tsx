@@ -430,7 +430,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(within(editDialog).getByText("Edit Sales Invoice")).toBeInTheDocument()
 
     // Editing quantity and paid amount inside unlocked All Shop Sales modal persists via saveShopSale
-    fireEvent.change(within(editDialog).getByDisplayValue("10"), { target: { value: "25" } })
+    fireEvent.change(within(editDialog).getByLabelText("Edit qty line 1"), { target: { value: "25" } })
     fireEvent.change(within(editDialog).getByLabelText("Paid at Sale (₹)"), { target: { value: "4000" } })
     fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }))
 
@@ -1159,7 +1159,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
       )
     ).toBeInTheDocument()
 
-    // Test Full Paid one-click + decimal stepper (+1 => 2.25, -1 => 1.25)
+    // Test Full Paid one-click + smart decimal stepper for Kg (+0.5 => 1.75, -0.5 => 1.25)
     fireEvent.click(screen.getByRole("button", { name: "Full Paid" }))
     expect((screen.getByLabelText("Paid to Supplier Now (₹)") as HTMLInputElement).value).toBe("1776.75")
     expect(screen.getByText(/Fully settled/i)).toBeInTheDocument()
@@ -1168,7 +1168,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.change(screen.getByLabelText("Paid to Supplier Now (₹)"), { target: { value: "1000.50" } })
     expect(screen.getByText("₹776.25")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Increase qty 2" }))
-    expect((screen.getByLabelText("Purchase qty 2") as HTMLInputElement).value).toBe("2.25")
+    expect((screen.getByLabelText("Purchase qty 2") as HTMLInputElement).value).toBe("1.75")
     fireEvent.click(screen.getByRole("button", { name: "Decrease qty 2" }))
     expect((screen.getByLabelText("Purchase qty 2") as HTMLInputElement).value).toBe("1.25")
 
@@ -2429,4 +2429,65 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     remountView.unmount()
     updateUserSpy.mockRestore()
   }, 30000)
+
+  it("supports decimal QuantityInput entry across Buy & Add Stock (0.5 / 1.75 Kg) and Shop Inventory (0.75)", async () => {
+    const bundle = makeBundle()
+    bundle.products = [
+      {
+        id: "p-dec-1",
+        workspace_id: "ws-1",
+        dealer_id: "d1",
+        name: "Saffron Pack",
+        unit: "Kg",
+        buying_cost: 400,
+        wholesale_price: 500,
+        retail_price: 600,
+      },
+    ]
+    bundle.inventory = []
+    mockGetBundle.mockResolvedValue(bundle)
+    mockSavePurchase.mockResolvedValue("pur-dec-1")
+    mockUpsertInventory.mockResolvedValue(undefined)
+
+    const purView = renderWithProviders(<ShopPurchasesPage />, ["/shop/purchases"])
+    await waitFor(() => expect(screen.getByText(/Purchase & Instant Stock Entry/i)).toBeInTheDocument())
+
+    pickAppDropdownOption("Buying Dealer (Supplier)", "d1")
+    pickAppDropdownOption("Purchase product 1", "p-dec-1")
+    const qtyInput = screen.getByLabelText("Purchase qty 1") as HTMLInputElement
+    fireEvent.change(qtyInput, { target: { value: "0.5" } })
+    expect(qtyInput.value).toBe("0.5")
+    expect(screen.getAllByText("₹200.00").length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.change(qtyInput, { target: { value: "1.75" } })
+    expect(qtyInput.value).toBe("1.75")
+    expect(screen.getAllByText("₹700.00").length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Purchase & Add Stock/i }))
+    await waitFor(() => {
+      expect(mockSavePurchase).toHaveBeenCalledWith(
+        expect.objectContaining({
+          items: [expect.objectContaining({ product_id: "p-dec-1", quantity: 1.75, unit_cost: 400 })],
+        })
+      )
+    })
+    purView.unmount()
+
+    const invView = renderWithProviders(<ShopInventoryPage />, ["/shop/inventory"])
+    await waitFor(() => expect(screen.getByText("Save Shop Stock")).toBeInTheDocument())
+    pickAppDropdownOption("Product", "p-dec-1")
+    const invQty = screen.getByLabelText("Quantity On Hand") as HTMLInputElement
+    fireEvent.change(invQty, { target: { value: "0.75" } })
+    fireEvent.change(screen.getByLabelText("Unit Cost (₹)"), { target: { value: "400" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save Shop Stock" }))
+    await waitFor(() => {
+      expect(mockUpsertInventory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product_id: "p-dec-1",
+          quantity_on_hand: 0.75,
+        })
+      )
+    })
+    invView.unmount()
+  })
 })

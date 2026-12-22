@@ -22,7 +22,7 @@ export function PageContainer({
   return (
     <div
       className={cn(
-        "p-4 sm:p-6 lg:p-8 space-y-6 w-full mx-auto animate-in fade-in-50 duration-200",
+        "p-3 sm:p-4 lg:p-6 space-y-4 sm:space-y-5 w-full min-w-0 mx-auto animate-in fade-in-50 duration-200",
         maxWidthClass,
         className
       )}

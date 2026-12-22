@@ -32,13 +32,13 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4",
+        "flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4 min-w-0",
         className
       )}
     >
-      <div>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#172B4D]">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+          <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-[#172B4D]">
             {title}
           </h1>
           {badgeLabel && (

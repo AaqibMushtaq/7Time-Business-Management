@@ -5,7 +5,6 @@ import {
   Calculator,
   CheckCircle2,
   Download,
-  Minus,
   PackagePlus,
   Plus,
   ShieldCheck,
@@ -53,8 +52,8 @@ import {
   multiplyQtyByRateINR,
   normalizePurchaseUnitLabel,
   roundINR,
+  roundQty6,
   sanitizeDecimalInput,
-  stepDecimalQuantity,
   subtractINR,
   summarizePurchaseDraftQuantities,
 } from "@/lib/shopAccounting"
@@ -70,6 +69,7 @@ import { ShopDeleteConfirmDialog, ShopInlineActionError } from "./components/Sho
 import { ShopPaymentAmountField, ShopQuickNoteChips } from "./components/ShopPaymentQuickFill"
 import { ShopBuyingDealerProfile } from "./components/ShopBuyingDealerProfile"
 import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
+import { QuantityInput } from "@/components/ui/QuantityInput"
 
 const PURCHASE_STATUS_DESTINATION_OPTIONS: AppDropdownOption<"RECEIVED" | "PENDING">[] = [
   { value: "RECEIVED", label: "Shop Inventory (Isolated)", subtitle: "Auto-adds to Shop stock" },
@@ -396,7 +396,7 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
         .filter((l) => l.productId && Number(l.quantity) > 0)
         .map((l) => ({
           productId: l.productId,
-          quantity: Number(l.quantity),
+          quantity: roundQty6(Number(l.quantity)),
           unitCost: Number(l.unitCost || 0),
           notes: l.notes,
         }))
@@ -814,7 +814,7 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
     const items = lines.map((l) => ({
       product_id: l.productId,
       unit: l.unit,
-      quantity: Number(l.quantity),
+      quantity: roundQty6(Number(l.quantity)),
       unit_cost: Number(l.unitCost),
       retail_price: l.retailPrice.trim() !== "" ? Number(l.retailPrice) : null,
       wholesale_price: l.wholesalePrice.trim() !== "" ? Number(l.wholesalePrice) : null,
@@ -1815,55 +1815,25 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                                 Qty &amp; Unit
                               </span>
                               <div className="space-y-1">
-                                <div className="flex items-center rounded-lg border border-[#D9E0E8] bg-white overflow-hidden">
-                                  <button
-                                    type="button"
-                                    aria-label={`Decrease qty ${idx + 1}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setActiveLineKey(line.key)
-                                      setLines((prev) =>
-                                        prev.map((l) =>
-                                          l.key === line.key ? { ...l, quantity: stepDecimalQuantity(l.quantity, -1) } : l
-                                        )
-                                      )
-                                    }}
-                                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 border-r border-[#D9E0E8] cursor-pointer"
-                                  >
-                                    <Minus className="w-3 h-3" />
-                                  </button>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    aria-label={`Purchase qty ${idx + 1}`}
-                                    value={line.quantity}
-                                    onChange={(e) => {
-                                      const nextVal = sanitizeDecimalInput(e.target.value, 4)
-                                      setActiveLineKey(line.key)
-                                      setLines((prev) =>
-                                        prev.map((l) => (l.key === line.key ? { ...l, quantity: nextVal } : l))
-                                      )
-                                    }}
-                                    className="w-full min-w-0 px-1.5 py-1 text-center font-mono text-xs bg-transparent focus:outline-none"
-                                    required
-                                  />
-                                  <button
-                                    type="button"
-                                    aria-label={`Increase qty ${idx + 1}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setActiveLineKey(line.key)
-                                      setLines((prev) =>
-                                        prev.map((l) =>
-                                          l.key === line.key ? { ...l, quantity: stepDecimalQuantity(l.quantity, 1) } : l
-                                        )
-                                      )
-                                    }}
-                                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 border-l border-[#D9E0E8] cursor-pointer"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                </div>
+                                <QuantityInput
+                                  compact
+                                  ariaLabel={`Purchase qty ${idx + 1}`}
+                                  decreaseAriaLabel={`Decrease qty ${idx + 1}`}
+                                  increaseAriaLabel={`Increase qty ${idx + 1}`}
+                                  value={line.quantity}
+                                  unit={unitLabel}
+                                  maxDecimals={6}
+                                  step={unitLabel.toLowerCase() === "g" || unitLabel.toLowerCase() === "ml" ? 50 : 0.5}
+                                  hideWeightReadout
+                                  required
+                                  onFocus={() => setActiveLineKey(line.key)}
+                                  onValueChange={(nextVal) => {
+                                    setActiveLineKey(line.key)
+                                    setLines((prev) =>
+                                      prev.map((l) => (l.key === line.key ? { ...l, quantity: nextVal } : l))
+                                    )
+                                  }}
+                                />
                                 <AppDropdown<string>
                                   variant="simple"
                                   density="compact"
@@ -2302,15 +2272,30 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
             />
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <SectionCard
-              title="Buying Dealers & Payables"
-              description="Click any dealer to inspect itemized bills, products bought & payment ledger"
-              className="lg:col-span-2"
-              action={
-                <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 min-w-0">
+            <SectionCard className="lg:col-span-2 min-w-0">
+              <div className="flex flex-col gap-3 min-w-0 pb-4 mb-4 border-b border-[#D9E0E8]">
+                <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <h3 className="text-base sm:text-lg font-bold text-[#172B4D] leading-snug">
+                      Buying Dealers &amp; Payables
+                    </h3>
+                    <p className="text-xs text-[#52627A]">
+                      Click any dealer to inspect itemized bills, products bought &amp; payment ledger
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewSupplier((v) => !v)}
+                    className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" /> Add Dealer
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
                   <div
-                    className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5"
+                    className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-50 p-0.5 overflow-x-auto max-w-full"
                     role="group"
                     aria-label="Filter Buying Dealers by Balance"
                   >
@@ -2328,7 +2313,7 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                           type="button"
                           aria-pressed={active}
                           onClick={() => setDealerBalanceFilter(pill.id)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                          className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
                             active
                               ? pill.id === "OWED"
                                 ? "bg-amber-600 text-white"
@@ -2343,24 +2328,18 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                       )
                     })}
                   </div>
-                  <input
-                    type="search"
-                    aria-label="Search buying dealers"
-                    placeholder="Search buying dealers..."
-                    value={dealerSearch}
-                    onChange={(e) => setDealerSearch(e.target.value)}
-                    className="px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewSupplier((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" /> Add Dealer
-                  </button>
+                  <div className="w-full sm:w-auto sm:min-w-[200px] lg:w-56">
+                    <input
+                      type="search"
+                      aria-label="Search buying dealers"
+                      placeholder="Search buying dealers..."
+                      value={dealerSearch}
+                      onChange={(e) => setDealerSearch(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
+                    />
+                  </div>
                 </div>
-              }
-            >
+              </div>
               {showNewSupplier && (
                 <form onSubmit={handleAddSupplier} className="mb-3 p-3 rounded-xl bg-blue-50/60 border border-blue-200 flex flex-wrap items-end gap-2">
                   <div>

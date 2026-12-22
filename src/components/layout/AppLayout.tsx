@@ -430,7 +430,7 @@ export function AppLayout() {
       <aside
         id="application-sidebar"
         className={`
-          fixed inset-y-0 left-0 z-50 w-64 sm:w-72 bg-white text-slate-900 flex flex-col border-r border-slate-200/80 shadow-lg lg:shadow-xs
+          fixed inset-y-0 left-0 z-50 w-64 sm:w-72 lg:w-60 xl:w-64 bg-white text-slate-900 flex flex-col border-r border-slate-200/80 shadow-lg lg:shadow-xs
           transform transition-transform duration-200 ease-in-out lg:static lg:translate-x-0 shrink-0
           ${isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"}
         `}
@@ -456,16 +456,16 @@ export function AppLayout() {
         <UpdateNotificationBanner />
 
         {/* Desktop Header */}
-        <header className="hidden lg:flex items-center justify-between h-16 px-6 bg-white/90 backdrop-blur-xs border-b border-slate-200/80 shrink-0 sticky top-0 z-30">
-          <div className="flex items-center gap-4 min-w-0">
+        <header className="hidden lg:flex items-center justify-between h-14 px-5 xl:px-6 bg-white/90 backdrop-blur-xs border-b border-slate-200/80 shrink-0 sticky top-0 z-30 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <span className="text-sm font-bold text-slate-900 tracking-tight truncate">
               {getPageTitle(location.pathname, location.search)}
             </span>
-            <div className="h-4 w-px bg-slate-200 hidden md:block" />
+            <div className="h-4 w-px bg-slate-200 hidden md:block shrink-0" />
             <WorkspaceSelector variant="header" />
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
             {/* Version & Sync Status */}
             <button
               type="button"

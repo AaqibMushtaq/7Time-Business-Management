@@ -58,6 +58,7 @@ import {
 import { downloadCSV } from "@/lib/utils"
 import type { ShopSale, ShopSaleType, ShopSaleTypeFilter } from "@/types/shop"
 import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
+import { QuantityInput } from "@/components/ui/QuantityInput"
 import { ShopSubNav } from "./components/ShopSubNav"
 import { ShopErrorState } from "./components/ShopErrorState"
 import { ShopPaginationBar } from "./components/ShopPaginationBar"
@@ -1740,17 +1741,20 @@ export default function ShopAllSalesPage() {
                     </div>
                     <div>
                       <label className="block text-[10px] font-semibold text-[#66758A] mb-1">Qty</label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
+                      <QuantityInput
+                        compact
+                        ariaLabel={`Edit qty line ${idx + 1}`}
+                        decreaseAriaLabel={`Decrease edit qty ${idx + 1}`}
+                        increaseAriaLabel={`Increase edit qty ${idx + 1}`}
                         value={line.quantity}
-                        onChange={(e) =>
+                        onValueChange={(nextVal) =>
                           setEditLines((prev) =>
-                            prev.map((l) => (l.key === line.key ? { ...l, quantity: e.target.value } : l))
+                            prev.map((l) => (l.key === line.key ? { ...l, quantity: nextVal } : l))
                           )
                         }
-                        className="w-full px-2 py-1.5 text-xs font-mono border border-[#D9E0E8] rounded-lg bg-white"
+                        maxDecimals={6}
+                        placeholder="0.50"
+                        hideWeightReadout
                       />
                     </div>
                     <div>
