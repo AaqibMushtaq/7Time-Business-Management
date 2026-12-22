@@ -29,6 +29,31 @@ import { downloadCSV } from "@/lib/utils"
 import { ShopSubNav } from "./components/ShopSubNav"
 import { ProfitBreakdownModal } from "./components/ProfitBreakdownModal"
 import { ShopDeleteConfirmDialog, ShopInlineActionError } from "./components/ShopDeleteConfirmDialog"
+import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
+
+const RECORD_TYPE_OPTIONS: AppDropdownOption<ShopRecordType>[] = [
+  { value: "CAPITAL_IN", label: "Capital Inflow" },
+  { value: "CAPITAL_OUT", label: "Capital Withdrawal" },
+  { value: "PROFIT_PAYOUT", label: "Profit Payout" },
+  { value: "NOTE", label: "Simple Note / Record" },
+]
+
+const INVESTOR_PAYMENT_METHOD_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "CASH", label: "CASH" },
+  { value: "UPI", label: "UPI" },
+  { value: "BANK", label: "BANK" },
+  { value: "OTHER", label: "OTHER" },
+]
+
+const RECORD_FILTER_TYPE_OPTIONS: AppDropdownOption<string>[] = [
+  { value: "ALL", label: "All Record Types" },
+  { value: "CAPITAL_IN", label: "Capital Inflow" },
+  { value: "CAPITAL_OUT", label: "Capital Withdrawal" },
+  { value: "PROFIT_PAYOUT", label: "Profit Payout" },
+  { value: "CUSTOMER_PAYMENT", label: "Customer Payments" },
+  { value: "SUPPLIER_PAYMENT", label: "Supplier Payments" },
+  { value: "NOTE", label: "Notes" },
+]
 
 const PARTNER_NAMES = ["Aaqib", "Umar Hameed"] as const
 
@@ -255,36 +280,38 @@ export default function ShopInvestorsPage({ embedded = false }: { embedded?: boo
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
             <div>
               <label htmlFor="sr-type" className="block font-semibold mb-1">Record Type</label>
-              <select
+              <AppDropdown<ShopRecordType>
                 id="sr-type"
+                variant="simple"
+                ariaLabel="Record Type"
+                options={RECORD_TYPE_OPTIONS}
                 value={recordType}
-                onChange={(e) => {
-                  const nextType = e.target.value as ShopRecordType
+                onValueChange={(nextType) => {
                   setRecordType(nextType)
                   if (nextType !== "NOTE" && partyLabel === "General") {
                     setPartyLabel("Aaqib")
                   }
                 }}
-                className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white"
-              >
-                <option value="CAPITAL_IN">Capital Inflow</option>
-                <option value="CAPITAL_OUT">Capital Withdrawal</option>
-                <option value="PROFIT_PAYOUT">Profit Payout</option>
-                <option value="NOTE">Simple Note / Record</option>
-              </select>
+              />
             </div>
             <div>
               <label htmlFor="sr-party" className="block font-semibold mb-1">Partner / Label</label>
-              <select
+              <AppDropdown<string>
                 id="sr-party"
+                variant="entity"
+                searchable={false}
+                ariaLabel="Partner / Label"
+                options={[
+                  { value: "Aaqib", label: "Aaqib", badges: [{ label: "70% Share", tone: "blue" }] },
+                  { value: "Umar Hameed", label: "Umar Hameed", badges: [{ label: "30% Share", tone: "indigo" }] },
+                  ...(recordType === "NOTE"
+                    ? [{ value: "General", label: "General Shop", badges: [{ label: "Note", tone: "neutral" as const }] }]
+                    : []),
+                ]}
                 value={partyLabel}
-                onChange={(e) => setPartyLabel(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white"
-              >
-                <option value="Aaqib">Aaqib</option>
-                <option value="Umar Hameed">Umar Hameed</option>
-                {recordType === "NOTE" && <option value="General">General Shop</option>}
-              </select>
+                onValueChange={(val) => setPartyLabel(val)}
+                minMenuWidth={220}
+              />
             </div>
             <div>
               <label htmlFor="sr-date" className="block font-semibold mb-1">Date</label>
@@ -305,12 +332,16 @@ export default function ShopInvestorsPage({ embedded = false }: { embedded?: boo
             </div>
             <div>
               <label htmlFor="sr-meth" className="block font-semibold mb-1">Method</label>
-              <select id="sr-meth" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} className="w-full px-3 py-2 border border-[#D9E0E8] rounded-xl bg-white">
-                <option value="CASH">CASH</option>
-                <option value="UPI">UPI</option>
-                <option value="BANK">BANK</option>
-                <option value="OTHER">OTHER</option>
-              </select>
+              <AppDropdown<string>
+                id="sr-meth"
+                variant="simple"
+                density="compact"
+                ariaLabel="Method"
+                options={INVESTOR_PAYMENT_METHOD_OPTIONS}
+                value={paymentMethod}
+                onValueChange={(val) => setPaymentMethod(val)}
+                minMenuWidth={160}
+              />
             </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
@@ -339,20 +370,19 @@ export default function ShopInvestorsPage({ embedded = false }: { embedded?: boo
               onChange={(e) => setSearchQuery(e.target.value)}
               className="px-3 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
             />
-            <select
-              aria-label="Filter records by type"
+            <AppDropdown<string>
+              variant="simple"
+              density="compact"
+              ariaLabel="Filter records by type"
+              options={RECORD_FILTER_TYPE_OPTIONS}
               value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-            >
-              <option value="ALL">All Record Types</option>
-              <option value="CAPITAL_IN">Capital Inflow</option>
-              <option value="CAPITAL_OUT">Capital Withdrawal</option>
-              <option value="PROFIT_PAYOUT">Profit Payout</option>
-              <option value="CUSTOMER_PAYMENT">Customer Payments</option>
-              <option value="SUPPLIER_PAYMENT">Supplier Payments</option>
-              <option value="NOTE">Notes</option>
-            </select>
+              onValueChange={(val) => setTypeFilter(val)}
+              clearable
+              clearValue="ALL"
+              onClear={() => setTypeFilter("ALL")}
+              minMenuWidth={195}
+              triggerClassName="w-auto min-w-[155px]"
+            />
           </div>
         }
       >

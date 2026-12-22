@@ -91,7 +91,7 @@ export interface AssetBalanceSummary {
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_HANAFI_SILVER_NISAB_GRAMS = 612.36
-export const DEFAULT_HANAFI_GOLD_NISAB_GRAMS = 87.48
+const DEFAULT_HANAFI_GOLD_NISAB_GRAMS = 87.48
 
 export interface HanafiZakatConfig {
   preferredNisabStandard: "SILVER" | "GOLD"
@@ -102,7 +102,7 @@ export interface HanafiZakatConfig {
   isHawlStartDateConfirmed: boolean
 }
 
-export const DEFAULT_HANAFI_ZAKAT_CONFIG: HanafiZakatConfig = {
+const DEFAULT_HANAFI_ZAKAT_CONFIG: HanafiZakatConfig = {
   preferredNisabStandard: "SILVER",
   silverNisabGrams: DEFAULT_HANAFI_SILVER_NISAB_GRAMS,
   goldNisabGrams: DEFAULT_HANAFI_GOLD_NISAB_GRAMS,
@@ -726,7 +726,7 @@ export interface HistoricalNisabDetectionResult {
  * and checks whether wealth subsequently collapsed to 0 (triggering a Hanafi Zero-Reset).
  * When wealth re-establishes Nisab after a Zero-Reset, the engine initiates a new valid Hawl.
  */
-export function evaluateHistoricalTimeline(
+function evaluateHistoricalTimeline(
   entries: WealthEntry[],
   currentNisabValue: number,
   config: HanafiZakatConfig,

@@ -48,3 +48,23 @@ export function downloadCSV(
   document.body.removeChild(link)
   URL.revokeObjectURL?.(url)
 }
+
+export function triggerShopInvoicePrint(elementId: string): void {
+  if (typeof document === "undefined" || typeof window === "undefined") return
+  const target = document.getElementById(elementId)
+  document.body.setAttribute("data-shop-printing", "true")
+  target?.setAttribute("data-shop-invoice-print-target", "true")
+
+  const cleanup = () => {
+    document.body.removeAttribute("data-shop-printing")
+    target?.removeAttribute("data-shop-invoice-print-target")
+    window.removeEventListener("afterprint", cleanup)
+  }
+
+  window.addEventListener("afterprint", cleanup, { once: true })
+  try {
+    window.print?.()
+  } finally {
+    setTimeout(cleanup, 300)
+  }
+}

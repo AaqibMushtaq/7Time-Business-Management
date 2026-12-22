@@ -581,7 +581,7 @@ export function getManualMetalRateOverride(): ManualMetalRateOverride | null {
   }
 }
 
-export function saveManualMetalRateOverride(
+function saveManualMetalRateOverride(
   entry: ManualIbjaRateEntry
 ): ManualMetalRateOverride {
   const g999 = roundCurrency(entry.gold999)

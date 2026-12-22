@@ -23,12 +23,16 @@ export function roundINR(value: number): number {
   return toPaise(value) / 100
 }
 
-export function roundQty(value: number): number {
+export function roundQty6(value: number): number {
   if (!Number.isFinite(value)) return 0
   const sign = value < 0 ? -1 : 1
-  const scaled = Number((Math.abs(value) * 10000).toFixed(6))
-  const res = (sign * Math.round(scaled)) / 10000
+  const scaled = Number((Math.abs(value) * 1000000).toFixed(4))
+  const res = (sign * Math.round(scaled)) / 1000000
   return res === 0 ? 0 : res
+}
+
+export function roundQty(value: number): number {
+  return roundQty6(value)
 }
 
 export function sumINR(values: number[]): number {
@@ -47,16 +51,13 @@ export function subtractINR(left: number, right: number): number {
 
 export function multiplyQtyByRateINR(quantity: number, unitRate: number): number {
   if (!Number.isFinite(quantity) || !Number.isFinite(unitRate)) return 0
-  const qtyScaled = Math.round(Number((Math.abs(quantity) * 10000).toFixed(4)))
+  const qtyScaled = Math.round(Number((Math.abs(quantity) * 1000000).toFixed(4)))
   const ratePaise = Math.round(Number((Math.abs(unitRate) * 100).toFixed(6)))
-  const rawProduct = qtyScaled * ratePaise
-  if (rawProduct <= Number.MAX_SAFE_INTEGER) {
-    const sign = (quantity < 0 ? -1 : 1) * (unitRate < 0 ? -1 : 1)
-    const roundedPaise = Math.floor((rawProduct + 5000) / 10000)
-    const res = (sign * roundedPaise) / 100
-    return res === 0 ? 0 : res
-  }
-  return roundINR(roundQty(quantity) * roundINR(unitRate))
+  const rawProduct = BigInt(qtyScaled) * BigInt(ratePaise)
+  const roundedPaise = Number((rawProduct + 500000n) / 1000000n)
+  const sign = (quantity < 0 ? -1 : 1) * (unitRate < 0 ? -1 : 1)
+  const res = (sign * roundedPaise) / 100
+  return res === 0 ? 0 : res
 }
 
 export const SHOP_PURCHASE_UNIT_PRESETS = ["Kg", "g", "Pcs", "Box", "L"] as const
@@ -83,6 +84,19 @@ export function sanitizeDecimalInput(raw: string, maxDecimals = 2): string {
   }
   const intPartRaw = cleaned.slice(0, firstDot)
   const intPart = intPartRaw === "" ? "0" : intPartRaw
+  const fracRaw = cleaned.slice(firstDot + 1).replace(/\./g, "")
+  return `${intPart}.${fracRaw.slice(0, Math.max(0, maxDecimals))}`
+}
+
+export function sanitizeCounterInput(raw: string, maxDecimals = 4): string {
+  if (!raw) return ""
+  const cleaned = raw.replace(/[^\d.]/g, "")
+  if (!cleaned) return ""
+  const firstDot = cleaned.indexOf(".")
+  if (firstDot === -1) {
+    return cleaned
+  }
+  const intPart = cleaned.slice(0, firstDot)
   const fracRaw = cleaned.slice(firstDot + 1).replace(/\./g, "")
   return `${intPart}.${fracRaw.slice(0, Math.max(0, maxDecimals))}`
 }
@@ -274,7 +288,7 @@ export function getDefaultSellingRate(
   return roundINR(Number(product.retail_price ?? product.wholesale_price ?? fallbackCost ?? 0))
 }
 
-export function derivePaymentStatus(totalAmount: number, amountPaid: number): ShopPaymentStatus {
+function derivePaymentStatus(totalAmount: number, amountPaid: number): ShopPaymentStatus {
   const total = roundINR(totalAmount)
   const paid = roundINR(amountPaid)
   if (total === 0 || paid >= total) return "PAID"
@@ -1154,4 +1168,365 @@ export function buildExecutiveDashboardShopCardsSummary(
       lowStockCount: invMetrics.lowStockItems.length,
     },
   }
+}
+
+export function isShopWeightUnit(unit: string | null | undefined): boolean {
+  const norm = normalizePurchaseUnitLabel(unit)
+  return norm === "Kg" || norm === "g"
+}
+
+export function formatScaleGramsDisplay(grams: number): string {
+  if (!Number.isFinite(grams) || grams <= 0) return "0"
+  if (grams < 1) {
+    return String(Math.round(grams * 100) / 100)
+  }
+  return String(Math.round(grams * 10) / 10)
+}
+
+export function convertShopWeightUnit(
+  qty: number,
+  fromUnit: "g" | "Kg",
+  toUnit: "g" | "Kg"
+): number {
+  if (!Number.isFinite(qty) || qty < 0) return 0
+  if (fromUnit === toUnit) {
+    return fromUnit === "g" ? Math.round(qty * 100) / 100 : roundQty6(qty)
+  }
+  if (fromUnit === "g" && toUnit === "Kg") {
+    return roundQty6(qty / 1000)
+  }
+  return Math.round(qty * 1000 * 10) / 10
+}
+
+export function computeSaleLineFromQuantity(input: {
+  displayedQty: number
+  displayUnit: "g" | "Kg" | string
+  catalogUnit: string | null | undefined
+  sellingRate: number
+}): {
+  baseQuantity: number
+  qtyInKg: number | null
+  qtyInGrams: number | null
+  lineTotal: number
+} {
+  const safeQty = Number.isFinite(input.displayedQty) && input.displayedQty > 0 ? input.displayedQty : 0
+  const safeRate = Number.isFinite(input.sellingRate) && input.sellingRate >= 0 ? roundINR(input.sellingRate) : 0
+  const normCatalog = normalizePurchaseUnitLabel(input.catalogUnit)
+
+  if (isShopWeightUnit(normCatalog)) {
+    const dUnit: "g" | "Kg" = input.displayUnit === "g" ? "g" : "Kg"
+    const baseQuantity =
+      normCatalog === "g"
+        ? dUnit === "Kg"
+          ? roundQty(safeQty * 1000)
+          : roundQty(safeQty)
+        : dUnit === "g"
+          ? roundQty(safeQty / 1000)
+          : roundQty(safeQty)
+
+    const qtyInKg = normCatalog === "g" ? roundQty(baseQuantity / 1000) : baseQuantity
+    const qtyInGrams = convertShopWeightUnit(qtyInKg, "Kg", "g")
+    return {
+      baseQuantity,
+      qtyInKg,
+      qtyInGrams,
+      lineTotal: multiplyQtyByRateINR(baseQuantity, safeRate),
+    }
+  }
+
+  const baseQuantity = roundQty(safeQty)
+  return {
+    baseQuantity,
+    qtyInKg: null,
+    qtyInGrams: null,
+    lineTotal: multiplyQtyByRateINR(baseQuantity, safeRate),
+  }
+}
+
+export function computeSaleLineFromAmount(input: {
+  targetAmount: number
+  catalogUnit: string | null | undefined
+  sellingRate: number
+  preferredWeightUnit?: "g" | "Kg"
+}): {
+  baseQuantity: number
+  displayQuantity: number
+  displayUnit: "g" | "Kg" | string
+  qtyInKg: number | null
+  qtyInGrams: number | null
+  reconciledAmount: number
+  wasAdjusted: boolean
+} {
+  const normCatalog = normalizePurchaseUnitLabel(input.catalogUnit)
+  const isWeight = isShopWeightUnit(normCatalog)
+  const fallbackUnit = isWeight
+    ? input.preferredWeightUnit || (normCatalog === "g" ? "g" : "Kg")
+    : normCatalog
+
+  if (
+    !Number.isFinite(input.targetAmount) ||
+    input.targetAmount <= 0 ||
+    !Number.isFinite(input.sellingRate) ||
+    input.sellingRate <= 0
+  ) {
+    return {
+      baseQuantity: 0,
+      displayQuantity: 0,
+      displayUnit: fallbackUnit,
+      qtyInKg: isWeight ? 0 : null,
+      qtyInGrams: isWeight ? 0 : null,
+      reconciledAmount: 0,
+      wasAdjusted: false,
+    }
+  }
+
+  const safeTarget = roundINR(input.targetAmount)
+  const safeRate = roundINR(input.sellingRate)
+  const rawQty = safeTarget / safeRate
+  const centerQty = roundQty6(rawQty)
+
+  if (centerQty <= 0) {
+    return {
+      baseQuantity: 0,
+      displayQuantity: 0,
+      displayUnit: fallbackUnit,
+      qtyInKg: isWeight ? 0 : null,
+      qtyInGrams: isWeight ? 0 : null,
+      reconciledAmount: 0,
+      wasAdjusted: false,
+    }
+  }
+
+  const candidateList = Array.from(
+    new Set([
+      roundQty6(Math.max(0.000001, centerQty - 0.000002)),
+      roundQty6(Math.max(0.000001, centerQty - 0.000001)),
+      centerQty,
+      roundQty6(centerQty + 0.000001),
+      roundQty6(centerQty + 0.000002),
+    ])
+  ).filter((q) => q > 0)
+
+  let bestQty = centerQty
+  let bestLineTotal = multiplyQtyByRateINR(centerQty, safeRate)
+  let bestDiff = Math.abs(toPaise(bestLineTotal) - toPaise(safeTarget))
+
+  for (const cand of candidateList) {
+    const tot = multiplyQtyByRateINR(cand, safeRate)
+    const diff = Math.abs(toPaise(tot) - toPaise(safeTarget))
+    if (diff < bestDiff) {
+      bestDiff = diff
+      bestQty = cand
+      bestLineTotal = tot
+    }
+  }
+
+  const wasAdjusted = toPaise(bestLineTotal) !== toPaise(safeTarget)
+
+  if (isWeight) {
+    const qtyInKg = normCatalog === "g" ? roundQty6(bestQty / 1000) : bestQty
+    const qtyInGrams = convertShopWeightUnit(qtyInKg, "Kg", "g")
+    const displayUnit: "g" | "Kg" =
+      input.preferredWeightUnit || (qtyInKg < 1 ? "g" : "Kg")
+    const displayQuantity = displayUnit === "g" ? qtyInGrams : qtyInKg
+
+    return {
+      baseQuantity: bestQty,
+      displayQuantity,
+      displayUnit,
+      qtyInKg,
+      qtyInGrams,
+      reconciledAmount: bestLineTotal,
+      wasAdjusted,
+    }
+  }
+
+  return {
+    baseQuantity: bestQty,
+    displayQuantity: bestQty,
+    displayUnit: normCatalog,
+    qtyInKg: null,
+    qtyInGrams: null,
+    reconciledAmount: bestLineTotal,
+    wasAdjusted,
+  }
+}
+
+export function formatCustomerInvoiceQuantity(
+  baseQty: number,
+  catalogUnit: string | null | undefined
+): string {
+  if (!Number.isFinite(baseQty) || baseQty <= 0) {
+    return `0 ${normalizePurchaseUnitLabel(catalogUnit)}`
+  }
+  const norm = normalizePurchaseUnitLabel(catalogUnit)
+  if (norm === "Kg") {
+    if (baseQty < 1) {
+      const grams = convertShopWeightUnit(baseQty, "Kg", "g")
+      return `${formatScaleGramsDisplay(grams)} g`
+    }
+    const twoDec = Math.round(baseQty * 100) / 100
+    const formatted =
+      Math.abs(baseQty - twoDec) < 0.000001
+        ? Number.isInteger(baseQty)
+          ? String(baseQty)
+          : baseQty.toFixed(2)
+        : formatQuantityDisplay(baseQty)
+    return `${formatted} Kg`
+  }
+  if (norm === "g") {
+    if (baseQty >= 1000) {
+      return `${formatQuantityDisplay(roundQty6(baseQty / 1000))} Kg`
+    }
+    return `${formatScaleGramsDisplay(baseQty)} g`
+  }
+  return `${formatQuantityDisplay(baseQty)} ${norm}`
+}
+
+export function formatStockQuantityShort(
+  baseQty: number,
+  catalogUnit: string | null | undefined
+): string {
+  const norm = normalizePurchaseUnitLabel(catalogUnit)
+  if (norm === "Kg" && baseQty > 0 && baseQty < 1) {
+    return `${formatScaleGramsDisplay(convertShopWeightUnit(baseQty, "Kg", "g"))} g (${formatQuantityDisplay(baseQty)} Kg)`
+  }
+  return `${formatQuantityDisplay(baseQty)} ${norm}`
+}
+
+export function suggestShopInvoiceNumber(
+  saleDate: string,
+  existingSales: Array<{ sale_date: string }>
+): string {
+  const compactDate = (saleDate || getShopLocalDate()).replace(/-/g, "").slice(0, 8)
+  const matchingCount = existingSales.filter((s) => s.sale_date.slice(0, 10) === saleDate).length
+  return `INV-${compactDate}-${String(matchingCount + 1).padStart(3, "0")}`
+}
+
+export function encodeShopSaleInvoiceNotes(invoiceNumber: string, cleanNotes: string): string {
+  const cleanInv = invoiceNumber.trim()
+  const cleanOrderNotes = cleanNotes.trim()
+  if (!cleanInv) return cleanOrderNotes
+  return cleanOrderNotes ? `[Invoice: ${cleanInv}] ${cleanOrderNotes}` : `[Invoice: ${cleanInv}]`
+}
+
+export function decodeShopSaleInvoiceNotes(
+  rawNotes: string | null | undefined,
+  fallbackSaleId?: string,
+  fallbackSaleDate?: string
+): { invoiceNumber: string; cleanNotes: string } {
+  const text = (rawNotes || "").trim()
+  const match = text.match(/^\[Invoice:\s*([^\]]+)\]\s*(.*)$/i)
+  if (match) {
+    return {
+      invoiceNumber: match[1].trim(),
+      cleanNotes: (match[2] || "").trim(),
+    }
+  }
+  const datePart = (fallbackSaleDate || getShopLocalDate()).replace(/-/g, "").slice(0, 8)
+  const idPart = fallbackSaleId ? fallbackSaleId.slice(0, 4).toUpperCase() : "000"
+  return {
+    invoiceNumber: fallbackSaleId ? `INV-${datePart}-${idPart}` : "",
+    cleanNotes: text,
+  }
+}
+
+export function buildShopInvoiceShareText(invoice: {
+  invoiceNumber: string
+  saleDate: string
+  saleType: ShopSaleType
+  customerName: string
+  paymentMethod: string
+  amountPaid: number
+  items: Array<{
+    productName: string
+    baseQuantity: number
+    catalogUnit: string
+    sellingRate: number
+    lineTotal: number
+  }>
+}): string {
+  const subtotal = sumINR(invoice.items.map((it) => it.lineTotal))
+  const paid = Math.min(subtotal, Math.max(0, roundINR(invoice.amountPaid)))
+  const balanceDue = Math.max(0, subtractINR(subtotal, paid))
+  const lines = [
+    "7TIME Business Management - SALES INVOICE",
+    `Invoice: ${invoice.invoiceNumber || "Draft"} (${invoice.saleType})`,
+    `Date: ${invoice.saleDate}`,
+    `Bill To: ${invoice.customerName || "Walk-in / Cash Customer"}`,
+    "--------------------------------",
+    ...invoice.items.map(
+      (it, idx) =>
+        `${idx + 1}. ${it.productName} — ${formatCustomerInvoiceQuantity(it.baseQuantity, it.catalogUnit)} × ${formatINR(it.sellingRate)}/${normalizePurchaseUnitLabel(it.catalogUnit)} = ${formatINR(it.lineTotal)}`
+    ),
+    "--------------------------------",
+    `Grand Total: ${formatINR(subtotal)}`,
+    `Paid (${invoice.paymentMethod}): ${formatINR(paid)}`,
+    balanceDue > 0 ? `Balance Due: ${formatINR(balanceDue)}` : "Status: Paid in Full",
+    "Thank you for your business!",
+  ]
+  return lines.join("\n")
+}
+
+export interface ShopCustomerClassification {
+  primaryType: ShopSaleType
+  wholesaleCount: number
+  retailCount: number
+  hasWholesale: boolean
+  hasRetail: boolean
+}
+
+export function classifyShopCustomers(
+  customers: ShopCustomer[],
+  sales: ShopSale[]
+): Map<string, ShopCustomerClassification> {
+  const counts = new Map<string, { wholesale: number; retail: number }>()
+  for (const s of sales) {
+    if (s.status !== "COMPLETED" || !s.customer_id) continue
+    const entry = counts.get(s.customer_id) || { wholesale: 0, retail: 0 }
+    if (s.sale_type === "WHOLESALE") {
+      entry.wholesale += 1
+    } else {
+      entry.retail += 1
+    }
+    counts.set(s.customer_id, entry)
+  }
+
+  const result = new Map<string, ShopCustomerClassification>()
+  for (const c of customers) {
+    const agg = counts.get(c.id) || { wholesale: 0, retail: 0 }
+    const hasExplicitWholesaleNote = /\bwholesale\b|\bresell/i.test(c.notes || "")
+    const primaryType: ShopSaleType =
+      agg.wholesale > 0 || agg.retail > 0
+        ? agg.wholesale >= agg.retail
+          ? "WHOLESALE"
+          : "RETAIL"
+        : hasExplicitWholesaleNote
+          ? "WHOLESALE"
+          : "RETAIL"
+    result.set(c.id, {
+      primaryType,
+      wholesaleCount: agg.wholesale,
+      retailCount: agg.retail,
+      hasWholesale: agg.wholesale > 0 || (agg.wholesale === 0 && agg.retail === 0 && primaryType === "WHOLESALE"),
+      hasRetail: agg.retail > 0 || (agg.wholesale === 0 && agg.retail === 0 && primaryType === "RETAIL"),
+    })
+  }
+  return result
+}
+
+export function resolveShopCustomerPaymentSaleType(
+  record: ShopRecord,
+  salesById: Map<string, ShopSale>,
+  customerClassMap: Map<string, ShopCustomerClassification>
+): ShopSaleType {
+  if (record.sale_id) {
+    const linked = salesById.get(record.sale_id)
+    if (linked) return linked.sale_type
+  }
+  if (record.customer_id) {
+    const cls = customerClassMap.get(record.customer_id)
+    if (cls) return cls.primaryType
+  }
+  return "RETAIL"
 }

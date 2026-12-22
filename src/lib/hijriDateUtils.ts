@@ -11,7 +11,7 @@
  * - Does NOT silently guess or use static 354-day fallbacks if calendar resolution fails.
  */
 
-export const HIJRI_MONTH_NAMES = [
+const HIJRI_MONTH_NAMES = [
   "Muharram",
   "Safar",
   "Rabi' al-Awwal",
@@ -81,7 +81,7 @@ export function validateHijriOffset(offsetDays: number): number {
 /**
  * Parses any valid YYYY-MM-DD string or Date object into a UTC midnight Date.
  */
-export function parseDateToUtc(dateInput: string | Date): Date {
+function parseDateToUtc(dateInput: string | Date): Date {
   if (dateInput instanceof Date) {
     if (isNaN(dateInput.getTime())) {
       throw new Error("Invalid Date object provided.")
@@ -98,7 +98,7 @@ export function parseDateToUtc(dateInput: string | Date): Date {
  * Converts a Gregorian date into a verified HijriDate.
  * Supports regional moon sighting offset calibration (-2 to +2 days).
  */
-export function toHijriDate(dateInput: string | Date, offsetDays = 0): HijriDate {
+function toHijriDate(dateInput: string | Date, offsetDays = 0): HijriDate {
   const safeOffset = validateHijriOffset(offsetDays)
   const utcDate = parseDateToUtc(dateInput)
 

@@ -1,11 +1,12 @@
 import { Link, useLocation } from "react-router-dom"
-import { Store, ShoppingCart, PackagePlus, Package, Users, Handshake, Wallet } from "lucide-react"
+import { Store, ShoppingCart, PackagePlus, Package, Users, Handshake, Wallet, ReceiptText, Lock } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface ShopTabDef {
   label: string
   href: string
   icon: typeof Store
+  locked?: boolean
   isMatch: (pathname: string, search: string) => boolean
 }
 
@@ -39,6 +40,13 @@ const TABS: ShopTabDef[] = [
       !search.toUpperCase().includes("VIEW=CUSTOMERS"),
   },
   {
+    label: "All Shop Sales",
+    href: "/shop/all-sales",
+    icon: ReceiptText,
+    locked: true,
+    isMatch: (pathname) => pathname.startsWith("/shop/all-sales"),
+  },
+  {
     label: "Buying Dealers",
     href: "/shop/buying-dealers",
     icon: Users,
@@ -68,7 +76,11 @@ export function ShopSubNav() {
   const { pathname, search } = useLocation()
 
   return (
-    <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-[#D9E0E8]" role="navigation" aria-label="Shop Management tabs">
+    <div
+      className="flex items-center gap-1.5 overflow-x-auto md:flex-wrap md:overflow-visible pb-2 border-b border-[#D9E0E8]"
+      role="navigation"
+      aria-label="Shop Management tabs"
+    >
       {TABS.map((tab) => {
         const active = tab.isMatch(pathname, search)
         const Icon = tab.icon
@@ -77,7 +89,7 @@ export function ShopSubNav() {
             key={tab.href}
             to={tab.href}
             className={cn(
-              "inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-colors border",
+              "inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold whitespace-nowrap transition-colors border shrink-0",
               active
                 ? "bg-[#2563EB] text-white border-[#2563EB] shadow-2xs"
                 : "bg-white text-[#52627A] border-[#D9E0E8] hover:bg-slate-50 hover:text-[#172B4D]"
@@ -85,6 +97,15 @@ export function ShopSubNav() {
           >
             <Icon className="w-3.5 h-3.5" />
             <span>{tab.label}</span>
+            {tab.locked && (
+              <Lock
+                className={cn(
+                  "w-3 h-3 shrink-0",
+                  active ? "text-blue-100" : "text-amber-600"
+                )}
+                aria-label="Password protected"
+              />
+            )}
           </Link>
         )
       })}

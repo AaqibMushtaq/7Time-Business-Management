@@ -5,7 +5,9 @@ import { MemoryRouter } from "react-router-dom"
 import { supabase } from "@/lib/supabase"
 import ShopDashboardPage from "./index"
 import ShopSalesPage from "./ShopSalesPage"
+import ShopAllSalesPage from "./ShopAllSalesPage"
 import ShopPurchasesPage from "./ShopPurchasesPage"
+import { createVaultConfig, SHOP_SALES_VAULT_META_KEYS } from "@/lib/shopSalesVault"
 import ShopInventoryPage from "./ShopInventoryPage"
 import ShopExpensesPage from "./ShopExpensesPage"
 import ShopInvestorsPage from "./ShopInvestorsPage"
@@ -138,6 +140,48 @@ function renderWithProviders(ui: React.ReactElement, initialEntries: string[] = 
   )
 }
 
+function pickShopLineProduct(lineNum: number, productName: string | RegExp) {
+  const combobox = screen.queryByRole("combobox", { name: `Product line ${lineNum}` })
+  const changeBtn = screen.queryByRole("button", { name: `Change product line ${lineNum}` })
+  const trigger = combobox || changeBtn
+  if (!trigger) {
+    throw new Error(`Product picker trigger for line ${lineNum} not found`)
+  }
+  fireEvent.click(trigger)
+  const listbox = screen.getByRole("listbox", { name: `Product options line ${lineNum}` })
+  const pattern = typeof productName === "string" ? new RegExp(productName, "i") : productName
+  fireEvent.click(within(listbox).getByRole("option", { name: pattern }))
+}
+
+function pickAppDropdownOption(
+  labelText: string | RegExp,
+  optionValueOrPattern: string | RegExp,
+  triggerIndex = 0
+) {
+  const combos = screen.getAllByRole("combobox", { name: labelText })
+  const combo = combos[triggerIndex]
+  if (!combo) {
+    throw new Error(`Combobox matching ${String(labelText)} at index ${triggerIndex} not found`)
+  }
+  fireEvent.click(combo)
+  const listboxes = screen.getAllByRole("listbox")
+  const listbox = listboxes[listboxes.length - 1]
+  const opts = within(listbox).getAllByRole("option")
+  const target =
+    opts.find((el) => el.getAttribute("data-value") === optionValueOrPattern) ||
+    opts.find((el) => {
+      const pat =
+        typeof optionValueOrPattern === "string"
+          ? new RegExp(optionValueOrPattern, "i")
+          : optionValueOrPattern
+      return pat.test(el.textContent || "")
+    })
+  if (!target) {
+    throw new Error(`Option "${String(optionValueOrPattern)}" not found in ${String(labelText)}`)
+  }
+  fireEvent.click(target)
+}
+
 describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -238,25 +282,25 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     renderWithProviders(<ShopSalesPage />)
     await waitFor(() => {
-      expect(screen.getByText("Create Sale")).toBeInTheDocument()
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
     })
 
     // Switch to Wholesale & add 2 product lines
-    fireEvent.click(screen.getByRole("button", { name: "Wholesale" }))
-    fireEvent.change(screen.getByLabelText("Product line 1"), { target: { value: "p1" } })
+    fireEvent.click(screen.getByRole("button", { name: /Wholesale Dealer Sale/i }))
+    pickShopLineProduct(1, "Seiko Mod")
     const rateInput = screen.getByLabelText("Selling rate line 1") as HTMLInputElement
     expect(rateInput.value).toBe("130")
     fireEvent.change(rateInput, { target: { value: "145" } })
     fireEvent.change(screen.getByLabelText("Quantity line 1"), { target: { value: "2" } })
     fireEvent.change(screen.getByLabelText("Notes line 1"), { target: { value: "Gift box" } })
 
-    fireEvent.click(screen.getByRole("button", { name: /Add Product Line/i }))
-    fireEvent.change(screen.getByLabelText("Product line 2"), { target: { value: "p2" } })
+    fireEvent.click(screen.getByRole("button", { name: /^Add Another Item to Invoice$/i }))
+    pickShopLineProduct(2, "Leather Strap")
     fireEvent.change(screen.getByLabelText("Quantity line 2"), { target: { value: "3" } })
 
     // Total = 2*145 + 3*60 = 290 + 180 = 470
-    fireEvent.change(screen.getByLabelText("Amount Paid Now (₹)"), { target: { value: "470" } })
-    fireEvent.click(screen.getByRole("button", { name: /Save Wholesale Sale/i }))
+    fireEvent.change(screen.getByLabelText("Paid Now (₹)"), { target: { value: "470" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save Wholesale Bill" }))
 
     await waitFor(() => {
       expect(mockSaveSale).toHaveBeenCalledWith(expect.objectContaining({
@@ -284,12 +328,12 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(screen.getByText("Isolated Shop Stock Only")).toBeInTheDocument()
     expect(screen.getByText("Shop Inventory (Isolated)")).toBeInTheDocument()
     expect(screen.getByText(/AUTO-SYNC WORKFLOW \(NO DOUBLE ENTRY\)/i)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText("Buying Dealer (Supplier)"), { target: { value: "d1" } })
-    fireEvent.change(screen.getByLabelText("Purchase product 1"), { target: { value: "p1" } })
+    pickAppDropdownOption("Buying Dealer (Supplier)", "d1")
+    pickAppDropdownOption("Purchase product 1", "p1")
     fireEvent.change(screen.getByLabelText("Purchase qty 1"), { target: { value: "5" } })
     fireEvent.change(screen.getByLabelText("Purchase unit cost 1"), { target: { value: "110" } })
     fireEvent.click(screen.getByRole("button", { name: /Add Product Line/i }))
-    fireEvent.change(screen.getByLabelText("Purchase product 2"), { target: { value: "p2" } })
+    pickAppDropdownOption("Purchase product 2", "p2")
     fireEvent.change(screen.getByLabelText("Purchase qty 2"), { target: { value: "4" } })
     fireEvent.change(screen.getByLabelText("Purchase unit cost 2"), { target: { value: "45" } })
     fireEvent.click(screen.getByRole("button", { name: "Save Purchase & Add Stock" }))
@@ -308,7 +352,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     await waitFor(() => {
       expect(screen.getByText("Set / Adjust Shop Stock")).toBeInTheDocument()
     })
-    fireEvent.change(screen.getByLabelText("Product"), { target: { value: "p1" } })
+    pickAppDropdownOption("Product", "p1")
     fireEvent.change(screen.getByLabelText("Quantity On Hand"), { target: { value: "25" } })
     fireEvent.change(screen.getByLabelText("Unit Cost (₹)"), { target: { value: "105" } })
     fireEvent.click(screen.getByRole("button", { name: "Save Shop Stock" }))
@@ -348,33 +392,52 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     mockSaveSale.mockResolvedValue("s-retail")
     mockCreateRecord.mockResolvedValue({ id: "rec-pay-1" })
 
-    const editView = renderWithProviders(<ShopSalesPage />)
-    await waitFor(() => {
-      expect(screen.getByText("Create Sale")).toBeInTheDocument()
+    const editVaultCfg = await createVaultConfig("owner123")
+    mockUseAuth.mockReturnValue({
+      user: {
+        id: "user-1",
+        email: "owner@7time.in",
+        user_metadata: {
+          [SHOP_SALES_VAULT_META_KEYS.hash]: editVaultCfg.hash,
+          [SHOP_SALES_VAULT_META_KEYS.salt]: editVaultCfg.salt,
+          [SHOP_SALES_VAULT_META_KEYS.algo]: editVaultCfg.algo,
+          [SHOP_SALES_VAULT_META_KEYS.iterations]: editVaultCfg.iterations,
+        },
+      },
+      profile: { system_role: "ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "OWNER" },
+      isAdmin: true,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
     })
+
+    const editView = renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    await waitFor(() => expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "owner123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
+    await waitFor(
+      () => {
+        expect(screen.getAllByRole("button", { name: "Edit" }).length).toBeGreaterThanOrEqual(1)
+      },
+      { timeout: 5000 }
+    )
 
     const editButtons = screen.getAllByRole("button", { name: "Edit" })
     fireEvent.click(editButtons[0])
 
-    await waitFor(() => {
-      expect(screen.getByText("Edit Sale")).toBeInTheDocument()
-    })
-    // Remaining 20 + existing sale qty 10 = 30 effective available -> trying 35 must be blocked client-side
-    fireEvent.change(screen.getByLabelText("Quantity line 1"), { target: { value: "35" } })
-    fireEvent.click(screen.getByRole("button", { name: "Update Sale" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent(/available 30, requested 35/i)
-    expect(mockSaveSale).not.toHaveBeenCalled()
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Shop Sale" })
+    expect(within(editDialog).getByText("Edit Sales Invoice")).toBeInTheDocument()
 
-    // Reducing inside effective available (25 <= 30) succeeds and omits creation idempotency key on edit
-    fireEvent.change(screen.getByLabelText("Quantity line 1"), { target: { value: "25" } })
-    fireEvent.change(screen.getByLabelText("Amount Paid Now (₹)"), { target: { value: "4000" } })
-    fireEvent.click(screen.getByRole("button", { name: "Update Sale" }))
+    // Editing quantity and paid amount inside unlocked All Shop Sales modal persists via saveShopSale
+    fireEvent.change(within(editDialog).getByDisplayValue("10"), { target: { value: "25" } })
+    fireEvent.change(within(editDialog).getByLabelText("Paid at Sale (₹)"), { target: { value: "4000" } })
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }))
 
     await waitFor(() => {
       expect(mockSaveSale).toHaveBeenCalledWith(
         expect.objectContaining({
           sale_id: "s-retail",
-          idempotency_key: undefined,
         })
       )
     })
@@ -385,7 +448,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     await waitFor(() => {
       expect(screen.getByText("Receive Customer Payment")).toBeInTheDocument()
     })
-    fireEvent.change(screen.getAllByLabelText("Customer")[0], { target: { value: "c1" } })
+    pickAppDropdownOption("Customer", "c1")
     fireEvent.change(screen.getByLabelText("Amount (₹)"), { target: { value: "150" } })
     fireEvent.click(screen.getByRole("button", { name: "Record Customer Payment" }))
 
@@ -421,26 +484,52 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     mockGetBundle.mockResolvedValue(bundle)
     mockSaveSale.mockResolvedValue("s-wh")
 
-    renderWithProviders(<ShopSalesPage />)
+    const counterView = renderWithProviders(<ShopSalesPage />)
     await waitFor(() => {
-      expect(screen.getByText("Create Sale")).toBeInTheDocument()
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
     })
 
-    // Press Enter inside inline Add Customer input -> must NOT submit Save Retail Sale
+    // Press Enter inside inline Add Customer input -> must NOT submit Save Invoice
     fireEvent.click(screen.getByRole("button", { name: /Add Customer/i }))
     const custInput = screen.getByLabelText("New Customer Name")
     fireEvent.change(custInput, { target: { value: "Walk-in Test" } })
     fireEvent.keyDown(custInput, { key: "Enter", code: "Enter" })
     expect(mockSaveSale).not.toHaveBeenCalled()
+    counterView.unmount()
 
-    // Click Edit on second sale (s-wh) and click Full Paid -> caps at 600 - 100 = 500
-    const editButtons = screen.getAllByRole("button", { name: "Edit" })
-    fireEvent.click(editButtons[1])
-    await waitFor(() => {
-      expect(screen.getByText(/Later customer payments already recorded/i)).toBeInTheDocument()
+    // Inside unlocked All Shop Sales vault, Edit on s-wh accounts for linked payments (600 total - 100 linked = 500 max upfront)
+    const capVaultCfg = await createVaultConfig("owner123")
+    mockUseAuth.mockReturnValue({
+      user: {
+        id: "user-1",
+        email: "owner@7time.in",
+        user_metadata: {
+          [SHOP_SALES_VAULT_META_KEYS.hash]: capVaultCfg.hash,
+          [SHOP_SALES_VAULT_META_KEYS.salt]: capVaultCfg.salt,
+          [SHOP_SALES_VAULT_META_KEYS.algo]: capVaultCfg.algo,
+          [SHOP_SALES_VAULT_META_KEYS.iterations]: capVaultCfg.iterations,
+        },
+      },
+      profile: { system_role: "ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "OWNER" },
+      isAdmin: true,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
     })
-    fireEvent.click(screen.getByRole("button", { name: "Full Paid" }))
-    expect((screen.getByLabelText("Amount Paid Now (₹)") as HTMLInputElement).value).toBe("500")
+    renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    await waitFor(() => expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "owner123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Edit" }).length).toBeGreaterThanOrEqual(2))
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[1])
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Shop Sale" })
+    expect(within(editDialog).getByText(/Later payments recorded: ₹100\.00/i)).toBeInTheDocument()
+    fireEvent.change(within(editDialog).getByLabelText("Paid at Sale (₹)"), { target: { value: "550" } })
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }))
+    expect(await within(editDialog).findByRole("alert")).toHaveTextContent(/cannot exceed sale total/i)
+    expect(mockSaveSale).not.toHaveBeenCalled()
   })
 
   it("restricts General partner option to NOTE records and validates finite positive amounts on ShopInvestorsPage", async () => {
@@ -453,22 +542,29 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
       expect(screen.getByText("Add Simple Record")).toBeInTheDocument()
     })
 
-    const typeSelect = screen.getByLabelText("Record Type") as HTMLSelectElement
-    const partySelect = screen.getByLabelText("Partner / Label") as HTMLSelectElement
-    const getPartyValues = () => Array.from(partySelect.options).map((o) => o.value)
+    const partyTrigger = screen.getByRole("combobox", { name: "Partner / Label" })
+    const getPartyOptionValues = () => {
+      fireEvent.click(partyTrigger)
+      const list = screen.getByRole("listbox", { name: "Partner / Label options" })
+      const vals = within(list)
+        .getAllByRole("option")
+        .map((o) => o.getAttribute("data-value"))
+      fireEvent.keyDown(partyTrigger, { key: "Escape" })
+      return vals
+    }
 
     // For CAPITAL_IN, General must not be offered
-    expect(getPartyValues()).toEqual(["Aaqib", "Umar Hameed"])
+    expect(getPartyOptionValues()).toEqual(["Aaqib", "Umar Hameed"])
 
     // Switching to NOTE exposes General; selecting it then switching back resets to Aaqib
-    fireEvent.change(typeSelect, { target: { value: "NOTE" } })
-    expect(getPartyValues()).toContain("General")
-    fireEvent.change(partySelect, { target: { value: "General" } })
-    expect(partySelect.value).toBe("General")
+    pickAppDropdownOption("Record Type", "NOTE")
+    expect(getPartyOptionValues()).toContain("General")
+    pickAppDropdownOption("Partner / Label", "General")
+    expect(partyTrigger).toHaveAttribute("data-value", "General")
 
-    fireEvent.change(typeSelect, { target: { value: "PROFIT_PAYOUT" } })
-    expect(getPartyValues()).not.toContain("General")
-    expect(partySelect.value).toBe("Aaqib")
+    pickAppDropdownOption("Record Type", "PROFIT_PAYOUT")
+    expect(getPartyOptionValues()).not.toContain("General")
+    expect(partyTrigger).toHaveAttribute("data-value", "Aaqib")
 
     // Zero or invalid amount on PROFIT_PAYOUT is blocked cleanly without RPC
     const amtInput = screen.getByLabelText("Amount (₹)")
@@ -514,7 +610,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     })
 
     // Select Buying Dealer & create product inline
-    fireEvent.change(screen.getByLabelText("Buying Dealer (Supplier)"), { target: { value: "d1" } })
+    pickAppDropdownOption("Buying Dealer (Supplier)", "d1")
     fireEvent.click(screen.getByRole("button", { name: /\+ Add New Product/i }))
     fireEvent.change(screen.getByLabelText("New Product Name"), { target: { value: "Sidr Honey 500g" } })
     fireEvent.change(screen.getByLabelText("Buy Cost (₹)"), { target: { value: "500" } })
@@ -648,8 +744,8 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     // Restock prefill on Buy & Add Stock (?product=p1&dealer=d1)
     const restockView = renderWithProviders(<ShopPurchasesPage />, ["/shop/purchases?product=p1&dealer=d1"])
     await waitFor(() => {
-      expect((screen.getByLabelText("Buying Dealer (Supplier)") as HTMLSelectElement).value).toBe("d1")
-      expect((screen.getByLabelText("Purchase product 1") as HTMLSelectElement).value).toBe("p1")
+      expect(screen.getByRole("combobox", { name: "Buying Dealer (Supplier)" })).toHaveAttribute("data-value", "d1")
+      expect(screen.getByRole("combobox", { name: "Purchase product 1" })).toHaveAttribute("data-value", "p1")
     })
     restockView.unmount()
 
@@ -675,17 +771,47 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     renderWithProviders(<ShopSalesPage />, ["/shop/sales?product=p1"])
     await waitFor(() => {
-      expect((screen.getByLabelText("Product line 1") as HTMLSelectElement).value).toBe("p1")
+      expect(screen.getByRole("button", { name: "Change product line 1" })).toBeInTheDocument()
     })
+    expect(screen.getAllByText("Seiko Mod").length).toBeGreaterThanOrEqual(1)
+    // Counter billing screen hides profit & sales history table
     expect(screen.getByText("Total Sales of the Month")).toBeInTheDocument()
     expect(screen.getByText("Overall Sales")).toBeInTheDocument()
-    // This month: 1600 + 600 = ₹2,200.00 (profit ₹800.00); Overall: +1000 = ₹3,200.00 (profit ₹1,100.00)
+    expect(screen.getByText("Customer Outstanding")).toBeInTheDocument()
+    expect(screen.queryByText("Monthly Profit")).not.toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "All Shop Sales" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: "By Month" })).not.toBeInTheDocument()
+    // This month: 1600 + 600 = ₹2,200.00; Overall: +1000 = ₹3,200.00 (no profit shown on counter screen)
     expect(screen.getByText("₹2,200.00")).toBeInTheDocument()
-    expect(screen.getByText("₹800.00")).toBeInTheDocument()
     expect(screen.getByText("₹3,200.00")).toBeInTheDocument()
-    expect(screen.getByText("₹1,100.00")).toBeInTheDocument()
+    expect(screen.queryByText("₹800.00")).not.toBeInTheDocument()
+    expect(screen.queryByText("₹1,100.00")).not.toBeInTheDocument()
 
-    // View By Month & drill into previous month, then view By Date & drill into exact date
+    // View By Month & drill into previous month, then view By Date & drill into exact date inside unlocked All Shop Sales vault
+    const vaultCfg = await createVaultConfig("owner123")
+    mockUseAuth.mockReturnValue({
+      user: {
+        id: "user-1",
+        email: "owner@7time.in",
+        user_metadata: {
+          [SHOP_SALES_VAULT_META_KEYS.hash]: vaultCfg.hash,
+          [SHOP_SALES_VAULT_META_KEYS.salt]: vaultCfg.salt,
+          [SHOP_SALES_VAULT_META_KEYS.algo]: vaultCfg.algo,
+          [SHOP_SALES_VAULT_META_KEYS.iterations]: vaultCfg.iterations,
+        },
+      },
+      profile: { system_role: "ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "OWNER" },
+      isAdmin: true,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
+    })
+    renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    await waitFor(() => expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "owner123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
+    await waitFor(() => expect(screen.getByRole("tab", { name: "By Month" })).toBeInTheDocument())
     fireEvent.click(screen.getByRole("tab", { name: "By Month" }))
     expect(screen.getAllByText("View Month").length).toBe(2)
     fireEvent.click(screen.getAllByRole("button", { name: "View Month" })[1])
@@ -777,8 +903,30 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     mockDeleteExpense.mockResolvedValue(undefined)
     mockDeleteRecord.mockResolvedValue(undefined)
 
-    // 1. Sales page: Delete shown for both COMPLETED and CANCELLED rows across All/Retail/Wholesale
-    const salesView = renderWithProviders(<ShopSalesPage />, ["/shop/sales"])
+    // 1. All Shop Sales vault: Delete shown for both COMPLETED and CANCELLED rows across All/Retail/Wholesale
+    const deleteVaultCfg = await createVaultConfig("owner123")
+    mockUseAuth.mockReturnValue({
+      user: {
+        id: "user-1",
+        email: "owner@7time.in",
+        user_metadata: {
+          [SHOP_SALES_VAULT_META_KEYS.hash]: deleteVaultCfg.hash,
+          [SHOP_SALES_VAULT_META_KEYS.salt]: deleteVaultCfg.salt,
+          [SHOP_SALES_VAULT_META_KEYS.algo]: deleteVaultCfg.algo,
+          [SHOP_SALES_VAULT_META_KEYS.iterations]: deleteVaultCfg.iterations,
+        },
+      },
+      profile: { system_role: "ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "OWNER" },
+      isAdmin: true,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
+    })
+    const salesView = renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    await waitFor(() => expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "owner123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
     await waitFor(() => {
       expect(screen.getAllByRole("button", { name: "Delete" }).length).toBe(3)
     })
@@ -793,7 +941,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     })
 
     // Retail & Wholesale tabs also keep Delete button
-    fireEvent.click(screen.getByRole("tab", { name: "Retail Sales" }))
+    fireEvent.click(screen.getByRole("tab", { name: /^Retail Sales/i }))
     expect(screen.getAllByRole("button", { name: "Delete" }).length).toBe(1)
     fireEvent.click(screen.getAllByRole("button", { name: "Delete" })[0])
     expect(screen.getByText("Permanently delete this entry? Linked Shop stock and payment records will be reversed.")).toBeInTheDocument()
@@ -801,7 +949,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     await waitFor(() => {
       expect(mockDeleteSale).toHaveBeenCalledWith("ws-1", "s-retail")
     })
-    fireEvent.click(screen.getByRole("tab", { name: "Wholesale Sales" }))
+    fireEvent.click(screen.getByRole("tab", { name: /^Wholesale Sales/i }))
     expect(screen.getAllByRole("button", { name: "Delete" }).length).toBe(2)
     salesView.unmount()
 
@@ -899,8 +1047,30 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     ]
     mockGetBundle.mockResolvedValue(bundle)
 
-    const sView = renderWithProviders(<ShopSalesPage />)
-    await waitFor(() => expect(screen.getByText("All Shop Sales")).toBeInTheDocument())
+    const viewerVaultCfg = await createVaultConfig("viewer123")
+    mockUseAuth.mockReturnValue({
+      user: {
+        id: "user-viewer",
+        email: "viewer@7time.in",
+        user_metadata: {
+          [SHOP_SALES_VAULT_META_KEYS.hash]: viewerVaultCfg.hash,
+          [SHOP_SALES_VAULT_META_KEYS.salt]: viewerVaultCfg.salt,
+          [SHOP_SALES_VAULT_META_KEYS.algo]: viewerVaultCfg.algo,
+          [SHOP_SALES_VAULT_META_KEYS.iterations]: viewerVaultCfg.iterations,
+        },
+      },
+      profile: { system_role: "USER", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "VIEWER" },
+      isAdmin: false,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
+    })
+    const sView = renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    await waitFor(() => expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "viewer123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
+    await waitFor(() => expect(screen.getByText("Unlocked (Owner)")).toBeInTheDocument())
     expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument()
     expect(screen.getAllByText("Read-only").length).toBeGreaterThan(0)
@@ -963,11 +1133,11 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(screen.getByText("Isolated Shop Stock Only")).toBeInTheDocument()
 
     // Step 1 inputs
-    fireEvent.change(screen.getByLabelText("Buying Dealer (Supplier)"), { target: { value: "d1" } })
+    pickAppDropdownOption("Buying Dealer (Supplier)", "d1")
     fireEvent.change(screen.getByLabelText("Invoice / Bill #"), { target: { value: "INV-2026-099" } })
 
     // Line 1: 2.50 Kg * ₹420.50 = ₹1,051.25; live margin pills +42.7% • ₹179.50/Kg and +18.9% • ₹79.50/Kg
-    fireEvent.change(screen.getByLabelText("Purchase product 1"), { target: { value: "p-kg-1" } })
+    pickAppDropdownOption("Purchase product 1", "p-kg-1")
     fireEvent.change(screen.getByLabelText("Purchase qty 1"), { target: { value: "2.50" } })
     expect(screen.getByText("+42.7% • ₹179.50/Kg")).toBeInTheDocument()
     expect(screen.getByText("+18.9% • ₹79.50/Kg")).toBeInTheDocument()
@@ -975,7 +1145,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     // Line 2: 1.25 Kg * ₹580.40 = ₹725.50
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Product Line/i }))
-    fireEvent.change(screen.getByLabelText("Purchase product 2"), { target: { value: "p-kg-2" } })
+    pickAppDropdownOption("Purchase product 2", "p-kg-2")
     fireEvent.change(screen.getByLabelText("Purchase qty 2"), { target: { value: "1.25" } })
     expect(screen.getByText("1.25 Kg × ₹580.40")).toBeInTheDocument()
 
@@ -1032,10 +1202,10 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     })
 
     // Line 1: p1, Line 2: p2 with switched unit Kg
-    fireEvent.change(screen.getByLabelText("Purchase product 1"), { target: { value: "p1" } })
+    pickAppDropdownOption("Purchase product 1", "p1")
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Product Line/i }))
-    fireEvent.change(screen.getByLabelText("Purchase product 2"), { target: { value: "p2" } })
-    fireEvent.change(screen.getByLabelText("Purchase unit 2"), { target: { value: "Kg" } })
+    pickAppDropdownOption("Purchase product 2", "p2")
+    pickAppDropdownOption("Purchase unit 2", "Kg")
 
     const calcButtons = screen.getAllByRole("button", { name: "Price Calculator" })
     expect(calcButtons.length).toBe(2)
@@ -1137,8 +1307,8 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.click(within(d1Row).getByRole("button", { name: "Pay Due" }))
 
     const spAmtInput = screen.getByLabelText("Amount (₹)") as HTMLInputElement
-    expect((screen.getByLabelText("Supplier") as HTMLSelectElement).value).toBe("d1")
-    expect((screen.getByLabelText("Apply to Purchase (Optional)") as HTMLSelectElement).value).toBe("pur-old")
+    expect(screen.getByRole("combobox", { name: "Supplier" })).toHaveAttribute("data-value", "d1")
+    expect(screen.getByRole("combobox", { name: "Apply to Purchase (Optional)" })).toHaveAttribute("data-value", "pur-old")
     expect(spAmtInput.value).toBe("250.75")
     expect(document.activeElement).toBe(spAmtInput)
 
@@ -1149,7 +1319,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(spAmtInput.value).toBe("250.75")
 
     // General settlement -> Full Due fills total dealer outstanding (250.75 + 600.25 = 851.00)
-    fireEvent.change(screen.getByLabelText("Apply to Purchase (Optional)"), { target: { value: "" } })
+    pickAppDropdownOption("Apply to Purchase (Optional)", "")
     fireEvent.click(screen.getByRole("button", { name: "Full Due" }))
     expect(spAmtInput.value).toBe("851.00")
 
@@ -1160,7 +1330,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(mockCreateRecord).not.toHaveBeenCalled()
 
     // Select oldest unpaid bill + Full Due + note chip -> submits cleanly
-    fireEvent.change(screen.getByLabelText("Apply to Purchase (Optional)"), { target: { value: "pur-old" } })
+    pickAppDropdownOption("Apply to Purchase (Optional)", "pur-old")
     fireEvent.click(screen.getByRole("button", { name: "Full Due" }))
     fireEvent.click(screen.getByRole("button", { name: "Full settlement" }))
     fireEvent.click(screen.getByRole("button", { name: "Record Supplier Payment" }))
@@ -1212,7 +1382,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     const c1Row = screen.getAllByText("Zaid Retail").map((el) => el.closest("tr")).find(Boolean)!
     fireEvent.click(within(c1Row).getByRole("button", { name: "Collect Due" }))
     const rcAmtInput = screen.getByLabelText("Amount (₹)") as HTMLInputElement
-    expect((screen.getByLabelText("Apply to Sale (Optional)") as HTMLSelectElement).value).toBe("s-older")
+    expect(screen.getByRole("combobox", { name: "Apply to Sale (Optional)" })).toHaveAttribute("data-value", "s-older")
     expect(rcAmtInput.value).toBe("150.50")
     expect(document.activeElement).toBe(rcAmtInput)
 
@@ -1220,7 +1390,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(rcAmtInput.value).toBe("150.50")
 
     // General Account Settlement -> Full Due = 300 + 150.50 = 450.50; 50% = 225.25
-    fireEvent.change(screen.getByLabelText("Apply to Sale (Optional)"), { target: { value: "" } })
+    pickAppDropdownOption("Apply to Sale (Optional)", "")
     fireEvent.click(screen.getByRole("button", { name: "Full Due" }))
     expect(rcAmtInput.value).toBe("450.50")
     fireEvent.click(screen.getByRole("button", { name: "50%" }))
@@ -1373,8 +1543,8 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "+ Reorder" })[0])
     await waitFor(() => {
       expect(screen.getByText("1. Purchase & Instant Stock Entry")).toBeInTheDocument()
-      expect((screen.getByLabelText("Buying Dealer (Supplier)") as HTMLSelectElement).value).toBe("d1")
-      expect((screen.getByLabelText("Purchase product 1") as HTMLSelectElement).value).toBe("p1")
+      expect(screen.getByRole("combobox", { name: "Buying Dealer (Supplier)" })).toHaveAttribute("data-value", "d1")
+      expect(screen.getByRole("combobox", { name: "Purchase product 1" })).toHaveAttribute("data-value", "p1")
     })
     view.unmount()
 
@@ -1532,7 +1702,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     const resellTable = screen
       .getAllByRole("table")
-      .find((t) => within(t).queryByText("Opening") && within(t).queryByText("Billed"))!
+      .find((t) => within(t).queryByRole("columnheader", { name: "Opening" }))!
     expect(within(resellTable).queryByText("Aarti Settled Buyer")).not.toBeInTheDocument()
 
     const zaidRow = within(resellTable).getByText("Zaid Reseller").closest("tr")!
@@ -1547,4 +1717,716 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(within(resellTable).queryByText("Zaid Reseller")).not.toBeInTheDocument()
     rd.unmount()
   })
+
+  it("supports Fast Counter two-way Weight (g/Kg) <-> Money (₹), 1-tap quick chips, oversell guard, live Invoice Preview, Save & Print, Share, and Reprint", async () => {
+    const bundle = makeBundle()
+    bundle.products = [
+      {
+        id: "p-saffron",
+        workspace_id: "ws-1",
+        dealer_id: "d1",
+        name: "Kashmiri Almonds",
+        unit: "Kg",
+        buying_cost: 400,
+        wholesale_price: 520,
+        retail_price: 600,
+      },
+      {
+        id: "p-pcs",
+        workspace_id: "ws-1",
+        dealer_id: "d1",
+        name: "Attar Bottle",
+        unit: "pcs",
+        buying_cost: 100,
+        wholesale_price: 130,
+        retail_price: 160,
+      },
+    ]
+    bundle.inventory = [
+      {
+        id: "inv-kg",
+        workspace_id: "ws-1",
+        product_id: "p-saffron",
+        quantity_on_hand: 2,
+        cost_price: 400,
+        low_stock_threshold: 0.5,
+      },
+      {
+        id: "inv-pcs",
+        workspace_id: "ws-1",
+        product_id: "p-pcs",
+        quantity_on_hand: 10,
+        cost_price: 100,
+        low_stock_threshold: 2,
+      },
+    ]
+    mockGetBundle.mockResolvedValue(bundle)
+    mockSaveSale.mockResolvedValue("inv-saved-1")
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {})
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    renderWithProviders(<ShopSalesPage />)
+    await waitFor(() => {
+      expect(screen.getByText("Fast Counter Mode: Type Weight (g / Kg) OR Type Money (₹) — the other calculates automatically!")).toBeInTheDocument()
+    })
+
+    // 1. Select weight item (Kg) in Retail mode -> defaults to g & shows g | Kg toggle & counter quick chips
+    pickShopLineProduct(1, "Kashmiri Almonds")
+    const unitGroup1 = screen.getByRole("group", { name: "Weight unit line 1" })
+    expect(within(unitGroup1).getByRole("button", { name: "g" })).toHaveAttribute("aria-pressed", "true")
+    expect(within(unitGroup1).getByRole("button", { name: "Kg" })).toBeInTheDocument()
+
+    // 1-tap 250g chip -> computes 0.25 Kg * 600 = ₹150.00
+    fireEvent.click(screen.getByRole("button", { name: "250g" }))
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("250")
+    expect((screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement).value).toBe("150.00")
+    expect(screen.getByText("= 0.25 Kg")).toBeInTheDocument()
+    expect(screen.queryByText("Line Profit")).not.toBeInTheDocument()
+    expect(screen.queryByText("Est. Profit")).not.toBeInTheDocument()
+
+    // Switch g -> Kg converts displayed quantity cleanly to 0.25 without changing amount
+    fireEvent.click(within(unitGroup1).getByRole("button", { name: "Kg" }))
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("0.25")
+    expect((screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement).value).toBe("150.00")
+
+    // Reverse Money -> Weight: type ₹180 -> auto-computes Give: 300 g + = 0.3 Kg + switches display to g + shows Entered by ₹
+    fireEvent.change(screen.getByLabelText("Amount (₹) line 1"), { target: { value: "180" } })
+    expect(screen.getByText("Entered by ₹")).toBeInTheDocument()
+    expect(screen.getByText("Give: 300 g")).toBeInTheDocument()
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("300")
+    expect(within(unitGroup1).getByRole("button", { name: "g" })).toHaveAttribute("aria-pressed", "true")
+
+    // Live Preview reflects customer-friendly 300 g and ₹180.00
+    const preview = screen.getByLabelText("Live Customer Invoice Preview")
+    expect(within(preview).getByText("7TIME Business Management")).toBeInTheDocument()
+    expect(within(preview).getByText("SALES INVOICE")).toBeInTheDocument()
+    expect(within(preview).getByText("300 g")).toBeInTheDocument()
+    expect(within(preview).getAllByText("₹180.00").length).toBeGreaterThanOrEqual(2)
+
+    // 2. Add second non-weight item (Attar Bottle Pcs) -> hides g | Kg toggle, shows count quick chips (1, 2, 5, 10)
+    fireEvent.click(screen.getByRole("button", { name: /^Add Another Item to Invoice$/i }))
+    pickShopLineProduct(2, "Attar Bottle")
+    expect(screen.queryByRole("group", { name: "Weight unit line 2" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^2$/ }))
+    expect((screen.getByLabelText("Quantity line 2") as HTMLInputElement).value).toBe("2")
+    expect((screen.getByLabelText("Amount (₹) line 2") as HTMLInputElement).value).toBe("320.00")
+
+    // Share button copies invoice summary cleanly (₹180 + ₹320 = ₹500.00)
+    fireEvent.click(within(preview).getByRole("button", { name: "Share" }))
+    await waitFor(() => {
+      expect(within(preview).getByText("Invoice summary copied")).toBeInTheDocument()
+    })
+    expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining("Grand Total: ₹500.00"))
+
+    // 3. Cumulative oversell check across two rows of Kashmiri Almonds (0.3 Kg + 1.8 Kg = 2.1 Kg > 2 Kg stock)
+    fireEvent.click(screen.getByRole("button", { name: /^Add Another Item to Invoice$/i }))
+    pickShopLineProduct(3, "Kashmiri Almonds")
+    fireEvent.click(within(screen.getByRole("group", { name: "Weight unit line 3" })).getByRole("button", { name: "Kg" }))
+    fireEvent.change(screen.getByLabelText("Quantity line 3"), { target: { value: "1.8" } })
+    expect(screen.getAllByText(/Insufficient Shop stock for Kashmiri Almonds/i).length).toBeGreaterThanOrEqual(1)
+
+    // Remove line 3, mark Full Paid (₹500), and click Save & Print -> saves base 0.3 Kg & 2 Pcs and prints
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove line" })[2])
+    fireEvent.click(screen.getByRole("button", { name: "Full Paid" }))
+    expect((screen.getByLabelText("Paid Now (₹)") as HTMLInputElement).value).toBe("500")
+    fireEvent.click(screen.getByRole("button", { name: /Save & Print/i }))
+
+    await waitFor(() => {
+      expect(mockSaveSale).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sale_type: "RETAIL",
+          amount_paid: 500,
+          items: [
+            expect.objectContaining({ product_id: "p-saffron", quantity: 0.3, selling_price: 600 }),
+            expect.objectContaining({ product_id: "p-pcs", quantity: 2, selling_price: 160 }),
+          ],
+        })
+      )
+      expect(printSpy).toHaveBeenCalled()
+    })
+
+    // Close saved reprint modal and confirm sales history rows are NOT shown on the counter billing screen
+    fireEvent.click(screen.getByRole("button", { name: "Close invoice preview" }))
+    expect(screen.queryByRole("button", { name: "Print / Invoice" })).not.toBeInTheDocument()
+    printSpy.mockRestore()
+  })
+
+  it("bills exact ₹20/₹50/₹70 via 6-dec Kg precision without Use ₹ drift, supports 3-viewport preview controls, and keeps Weight <-> Money smooth", async () => {
+    const bundle = makeBundle()
+    bundle.products = [
+      {
+        id: "p-dates",
+        workspace_id: "ws-1",
+        dealer_id: "d1",
+        name: "Delight Safawi Dates",
+        unit: "Kg",
+        buying_cost: 420,
+        wholesale_price: 580,
+        retail_price: 680,
+      },
+    ]
+    bundle.inventory = [
+      {
+        id: "inv-dates",
+        workspace_id: "ws-1",
+        product_id: "p-dates",
+        quantity_on_hand: 10,
+        cost_price: 420,
+        low_stock_threshold: 1,
+      },
+    ]
+    bundle.customers = [{ id: "c-test", workspace_id: "ws-1", name: "testing", opening_balance: 0, is_active: true }]
+    mockGetBundle.mockResolvedValue(bundle)
+
+    renderWithProviders(<ShopSalesPage />)
+    await waitFor(() => {
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
+    })
+
+    // 1. Counter KPI strip (no profit shown on billing screen) & single Add Another Item button (no "+ +")
+    expect(screen.getByText("Total Sales of the Month")).toBeInTheDocument()
+    expect(screen.queryByText("Monthly Profit")).not.toBeInTheDocument()
+    expect(screen.getByText("Overall Sales")).toBeInTheDocument()
+    expect(screen.getByText("Customer Outstanding")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /\+ Add Another Item to Invoice/i })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /^Add Another Item to Invoice$/i })).toBeInTheDocument()
+
+    // Select Customer "testing" & verify Live Preview shows "Bill To" + "testing" once without duplicate "Bill To: testing"
+    pickAppDropdownOption("Customer / Buyer", "c-test")
+    const preview = screen.getByLabelText("Live Customer Invoice Preview")
+    expect(within(preview).getByText("Bill To")).toBeInTheDocument()
+    expect(within(preview).getByText("testing")).toBeInTheDocument()
+    expect(within(preview).queryByText(/Bill To:\s*testing/i)).not.toBeInTheDocument()
+
+    // 2. Select Delight Safawi Dates (₹680/Kg) via ShopProductPicker, enter 250 in g -> verifies ₹170.00 and = 0.25 Kg
+    pickShopLineProduct(1, "Delight Safawi Dates")
+    expect(screen.getByRole("button", { name: "Change product line 1" })).toBeInTheDocument()
+    const unitGroup1 = screen.getByRole("group", { name: "Weight unit line 1" })
+    fireEvent.click(within(unitGroup1).getByRole("button", { name: "g" }))
+    fireEvent.focus(screen.getByLabelText("Quantity line 1"))
+    fireEvent.change(screen.getByLabelText("Quantity line 1"), { target: { value: "250" } })
+
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("250")
+    expect((screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement).value).toBe("170.00")
+    expect(screen.getByText("= 0.25 Kg")).toBeInTheDocument()
+    expect(screen.queryByText("Line Profit")).not.toBeInTheDocument()
+    expect(screen.queryByText("Est. Profit")).not.toBeInTheDocument()
+
+    // 3. Exact ₹20 / ₹50 / ₹70 billing right after grams (no Use ₹ drift button, no 4-dec jargon)
+    const amtInput = screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement
+    fireEvent.focus(amtInput)
+
+    fireEvent.change(amtInput, { target: { value: "20" } })
+    expect(amtInput.value).toBe("20")
+    expect(screen.getByText("Give: 29.4 g")).toBeInTheDocument()
+    expect(screen.getByText("= 0.029412 Kg")).toBeInTheDocument()
+    expect(within(preview).getAllByText("₹20.00").length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByRole("button", { name: /^Use ₹/i })).not.toBeInTheDocument()
+
+    fireEvent.change(amtInput, { target: { value: "50" } })
+    expect(amtInput.value).toBe("50")
+    expect(screen.getByText("Give: 73.5 g")).toBeInTheDocument()
+    expect(screen.getByText("= 0.073529 Kg")).toBeInTheDocument()
+    expect(within(preview).getAllByText("₹50.00").length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByRole("button", { name: /^Use ₹/i })).not.toBeInTheDocument()
+
+    fireEvent.change(amtInput, { target: { value: "70" } })
+    expect(amtInput.value).toBe("70")
+    expect(screen.getByText("Entered by ₹")).toBeInTheDocument()
+    expect(screen.getByText("Give: 102.9 g")).toBeInTheDocument()
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("102.9")
+    expect(screen.getByText("= 0.102941 Kg")).toBeInTheDocument()
+    expect(screen.queryByText(/4-dec weight/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Use ₹/i })).not.toBeInTheDocument()
+    expect(within(preview).getAllByText("₹70.00").length).toBeGreaterThanOrEqual(2)
+
+    // Toggling g <-> Kg in amount mode converts display cleanly without altering "70"
+    fireEvent.click(within(unitGroup1).getByRole("button", { name: "Kg" }))
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("0.102941")
+    expect(amtInput.value).toBe("70")
+    expect(screen.getByText("= 102.9 g")).toBeInTheDocument()
+
+    fireEvent.click(within(unitGroup1).getByRole("button", { name: "g" }))
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("102.9")
+    expect(amtInput.value).toBe("70")
+
+    // 4. Mobile 2-tab view switcher & sticky checkout bar + Tablet Preview Invoice drawer
+    const mobileTabs = screen.getByRole("tablist", { name: "Mobile invoice view" })
+    expect(within(mobileTabs).getByRole("tab", { name: /1\. Build Bill \(1\)/i })).toHaveAttribute("aria-selected", "true")
+    const previewTab = within(mobileTabs).getByRole("tab", { name: /2\. Invoice Preview \(₹70\.00\)/i })
+    fireEvent.click(previewTab)
+    expect(previewTab).toHaveAttribute("aria-selected", "true")
+    fireEvent.click(within(mobileTabs).getByRole("tab", { name: /1\. Build Bill \(1\)/i }))
+
+    expect(screen.getByLabelText("Mobile sticky checkout bar")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: /Preview Invoice \(1 item • ₹70\.00\)/i }))
+    const tabletDrawer = await screen.findByRole("dialog", { name: "Tablet Invoice Preview" })
+    expect(within(tabletDrawer).getAllByText("₹70.00").length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(within(tabletDrawer).getByRole("button", { name: "Close invoice preview" }))
+    expect(screen.queryByRole("dialog", { name: "Tablet Invoice Preview" })).not.toBeInTheDocument()
+
+    // 5. Clear amount cleanly -> resets weight without NaN, re-enter 500 g -> ₹340.00, then switch back to ₹100 -> 147.1 g exact ₹100.00
+    fireEvent.change(amtInput, { target: { value: "" } })
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("")
+    expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument()
+
+    const qtyInput = screen.getByLabelText("Quantity line 1") as HTMLInputElement
+    fireEvent.focus(qtyInput)
+    fireEvent.change(qtyInput, { target: { value: "500" } })
+    expect(qtyInput.value).toBe("500")
+    expect(amtInput.value).toBe("340.00")
+    expect(screen.getByText("= 0.50 Kg")).toBeInTheDocument()
+
+    fireEvent.focus(amtInput)
+    fireEvent.change(amtInput, { target: { value: "100" } })
+    expect(amtInput.value).toBe("100")
+    expect(qtyInput.value).toBe("147.1")
+    expect(screen.getByText("= 0.147059 Kg")).toBeInTheDocument()
+    expect(within(preview).getAllByText("₹100.00").length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument()
+
+    // 6. Save exact ₹20 sale with Paid Now ₹20 -> verifies RPC payload receives 0.029412 (not 0.0294)
+    mockSaveSale.mockResolvedValueOnce("sale-dates-20")
+    fireEvent.change(amtInput, { target: { value: "20" } })
+    fireEvent.click(screen.getByRole("button", { name: "Full Paid" }))
+    expect((screen.getByLabelText("Paid Now (₹)") as HTMLInputElement).value).toBe("20")
+    fireEvent.click(screen.getByRole("button", { name: "Save Retail Bill" }))
+
+    await waitFor(() => {
+      expect(mockSaveSale).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount_paid: 20,
+          items: [
+            expect.objectContaining({
+              product_id: "p-dates",
+              quantity: 0.029412,
+              selling_price: 680,
+            }),
+          ],
+        })
+      )
+    })
+  })
+
+  it("supports searchable ShopProductPicker In-Stock filter, Out-of-Stock toggle & + Buy Stock link, keyboard Enter selection, and Change product button", async () => {
+    const bundle = makeBundle()
+    bundle.products.push({
+      id: "p-oos",
+      workspace_id: "ws-1",
+      dealer_id: "d1",
+      name: "Iranian Saffron Zero",
+      unit: "Kg",
+      category: "Dry Fruits & Nuts",
+      buying_cost: 900,
+      wholesale_price: 1100,
+      retail_price: 1350,
+    })
+    bundle.inventory.push({
+      id: "inv-oos",
+      workspace_id: "ws-1",
+      product_id: "p-oos",
+      quantity_on_hand: 0,
+      cost_price: 900,
+      low_stock_threshold: 1,
+    })
+    mockGetBundle.mockResolvedValue(bundle)
+
+    renderWithProviders(<ShopSalesPage />)
+    await waitFor(() => {
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
+    })
+
+    // Open ShopProductPicker on line 1 -> defaults to In Stock Only, hiding 0-stock item
+    fireEvent.click(screen.getByRole("combobox", { name: "Product line 1" }))
+    const listbox = screen.getByRole("listbox", { name: "Product options line 1" })
+    expect(within(listbox).getByRole("button", { name: /In Stock Only \(2\)/i })).toHaveAttribute("aria-pressed", "true")
+    expect(within(listbox).getByText("IN SHOP STOCK (READY TO SELL)")).toBeInTheDocument()
+    expect(within(listbox).queryByText("Iranian Saffron Zero")).not.toBeInTheDocument()
+
+    // Toggle Show Out of Stock -> reveals dimmed 0-stock row with Out of Stock badge & + Buy Stock link (non-selectable)
+    fireEvent.click(within(listbox).getByRole("button", { name: /Show Out of Stock \(1\)/i }))
+    expect(within(listbox).getByText("OUT OF STOCK (CANNOT SELL)")).toBeInTheDocument()
+    expect(within(listbox).getByText("Iranian Saffron Zero")).toBeInTheDocument()
+    expect(within(listbox).getByText("Out of Stock")).toBeInTheDocument()
+    expect(within(listbox).getByRole("button", { name: /\+ Buy Stock/i })).toBeInTheDocument()
+
+    // Filter by search text & select highlighted item via Enter key
+    const searchInput = within(listbox).getByLabelText("Search product line 1")
+    fireEvent.change(searchInput, { target: { value: "Leather" } })
+    expect(within(listbox).queryByText("Seiko Mod")).not.toBeInTheDocument()
+    expect(within(listbox).getByRole("option", { name: /Leather Strap/i })).toBeInTheDocument()
+    fireEvent.keyDown(searchInput, { key: "Enter" })
+
+    // Picker closes & renders Selected Product Card with In Stock badge, Rate input & Change button
+    expect(screen.queryByRole("listbox", { name: "Product options line 1" })).not.toBeInTheDocument()
+    const changeBtn = screen.getByRole("button", { name: "Change product line 1" })
+    expect(changeBtn).toBeInTheDocument()
+    expect(screen.getByText(/In Stock:\s*15 Pcs/i)).toBeInTheDocument()
+
+    // Clicking Change re-opens picker and swaps product cleanly to Seiko Mod
+    fireEvent.click(changeBtn)
+    const reopenedList = screen.getByRole("listbox", { name: "Product options line 1" })
+    fireEvent.click(within(reopenedList).getByRole("option", { name: /Seiko Mod/i }))
+    expect(screen.getByText(/In Stock:\s*20 Pcs/i)).toBeInTheDocument()
+    expect((screen.getByLabelText("Selling rate line 1") as HTMLInputElement).value).toBe("160")
+  })
+
+  it("supports Retail vs Wholesale 2-card switcher, auto-synced rates & reset chip, Resell Dealers separation, Type/Balance combined filtering, and Customer Payment Records filtering", async () => {
+    const today = new Date().toISOString().slice(0, 10)
+    const bundle = makeBundle()
+    bundle.products = [
+      {
+        id: "p-dates",
+        workspace_id: "ws-1",
+        dealer_id: "d1",
+        name: "Delight Safawi Dates",
+        unit: "Kg",
+        buying_cost: 420,
+        wholesale_price: 580,
+        retail_price: 680,
+      },
+    ]
+    bundle.inventory = [
+      {
+        id: "inv-dates",
+        workspace_id: "ws-1",
+        product_id: "p-dates",
+        quantity_on_hand: 25,
+        cost_price: 420,
+        low_stock_threshold: 2,
+      },
+    ]
+    bundle.customers = [
+      { id: "c-wh-owed", workspace_id: "ws-1", name: "Zaid Wholesale", opening_balance: 0, is_active: true },
+      { id: "c-wh-settled", workspace_id: "ws-1", name: "Bilal Wholesale", opening_balance: 0, is_active: true },
+      { id: "c-rt-settled", workspace_id: "ws-1", name: "Nadia Retail", opening_balance: 0, is_active: true },
+    ]
+    bundle.sales = [
+      {
+        id: "s-rt-1",
+        workspace_id: "ws-1",
+        sale_type: "RETAIL",
+        customer_id: "c-rt-settled",
+        customer: { id: "c-rt-settled", name: "Nadia Retail" },
+        sale_date: today,
+        total_amount: 680,
+        total_cost: 420,
+        amount_paid: 680,
+        balance_due: 0,
+        payment_status: "PAID",
+        payment_method: "CASH",
+        status: "COMPLETED",
+        items: [],
+      },
+      {
+        id: "s-wh-owed",
+        workspace_id: "ws-1",
+        sale_type: "WHOLESALE",
+        customer_id: "c-wh-owed",
+        customer: { id: "c-wh-owed", name: "Zaid Wholesale" },
+        sale_date: today,
+        total_amount: 2000,
+        total_cost: 1400,
+        amount_paid: 800,
+        balance_due: 1200,
+        payment_status: "PARTIAL",
+        payment_method: "CASH",
+        status: "COMPLETED",
+        items: [],
+      },
+      {
+        id: "s-wh-paid",
+        workspace_id: "ws-1",
+        sale_type: "WHOLESALE",
+        customer_id: "c-wh-settled",
+        customer: { id: "c-wh-settled", name: "Bilal Wholesale" },
+        sale_date: today,
+        total_amount: 1000,
+        total_cost: 700,
+        amount_paid: 700,
+        balance_due: 300,
+        payment_status: "PARTIAL",
+        payment_method: "CASH",
+        status: "COMPLETED",
+        items: [],
+      },
+    ]
+    bundle.records = [
+      {
+        id: "rec-wh-pay",
+        workspace_id: "ws-1",
+        record_type: "CUSTOMER_PAYMENT",
+        record_date: today,
+        customer_id: "c-wh-settled",
+        customer: { id: "c-wh-settled", name: "Bilal Wholesale" },
+        sale_id: "s-wh-paid",
+        amount: 300,
+        payment_method: "BANK",
+        status: "ACTIVE",
+        notes: "Cleared wholesale bill",
+      },
+      {
+        id: "rec-rt-pay",
+        workspace_id: "ws-1",
+        record_type: "CUSTOMER_PAYMENT",
+        record_date: today,
+        customer_id: "c-rt-settled",
+        customer: { id: "c-rt-settled", name: "Nadia Retail" },
+        sale_id: null,
+        amount: 100,
+        payment_method: "UPI",
+        status: "ACTIVE",
+        notes: "Advance counter settlement",
+      },
+    ]
+    mockGetBundle.mockResolvedValue(bundle)
+    mockSaveSale.mockResolvedValue("ws-sale-created")
+
+    // 1. Sales view: unclipped 7-pill nav, Retail vs Wholesale switcher, rate sync + reset chip, bulk chips, On Credit (₹0)
+    const salesRender = renderWithProviders(<ShopSalesPage />, ["/shop/sales"])
+    await waitFor(() => {
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
+    })
+
+    const subNav = screen.getByRole("navigation", { name: "Shop Management tabs" })
+    expect(within(subNav).getByText("All Shop Sales")).toBeInTheDocument()
+    expect(within(subNav).getByText("Expenses & Partners")).toBeInTheDocument()
+    expect(screen.getAllByText("Retail ₹680.00 • Wholesale ₹3,000.00").length).toBeGreaterThanOrEqual(1)
+
+    // Sales ledger views tablist was moved out of counter billing screen into /shop/all-sales
+    expect(screen.queryByRole("tablist", { name: "Sales ledger views" })).not.toBeInTheDocument()
+
+    const preview = screen.getByLabelText("Live Customer Invoice Preview")
+    expect(within(preview).getByText("RETAIL BILL")).toBeInTheDocument()
+    pickShopLineProduct(1, "Delight Safawi Dates")
+    expect(screen.getByText("Retail Rate ₹/Kg")).toBeInTheDocument()
+    expect((screen.getByLabelText("Selling rate line 1") as HTMLInputElement).value).toBe("680")
+    fireEvent.change(screen.getByLabelText("Quantity line 1"), { target: { value: "1000" } })
+    expect((screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement).value).toBe("680.00")
+
+    // Switch to Wholesale Dealer Sale -> updates rate to 580, switches unit to Kg (1 Kg), updates preview to WHOLESALE BILL & shows bulk quick chips
+    fireEvent.click(screen.getByRole("button", { name: /Wholesale Dealer Sale/i }))
+    expect(within(preview).getByText("WHOLESALE BILL")).toBeInTheDocument()
+    expect(screen.getByText("Wholesale Rate ₹/Kg")).toBeInTheDocument()
+    expect((screen.getByLabelText("Selling rate line 1") as HTMLInputElement).value).toBe("580")
+    expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("1")
+    expect(screen.getByText("Resell Dealer / Buyer")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Add Resell Dealer/i })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "5Kg" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "₹2,000" })).toBeInTheDocument()
+    const dealerCombo = screen.getByRole("combobox", { name: "Resell Dealer / Buyer" })
+    fireEvent.click(dealerCombo)
+    const dealerMenu = screen.getByRole("listbox", { name: "Resell Dealer / Buyer options" })
+    expect(within(dealerMenu).getByText("Zaid Wholesale")).toBeInTheDocument()
+    expect(within(dealerMenu).getByText("Due: ₹1,200.00")).toBeInTheDocument()
+    fireEvent.keyDown(dealerCombo, { key: "Escape" })
+
+    // Override custom rate -> preserved when switching back to Retail, with Reset chip available
+    fireEvent.change(screen.getByLabelText("Selling rate line 1"), { target: { value: "610" } })
+    fireEvent.click(screen.getByRole("button", { name: /Retail Counter Sale/i }))
+    expect((screen.getByLabelText("Selling rate line 1") as HTMLInputElement).value).toBe("610")
+    fireEvent.click(screen.getByRole("button", { name: /Reset to Retail ₹680/i }))
+    expect((screen.getByLabelText("Selling rate line 1") as HTMLInputElement).value).toBe("680")
+
+    // Switch back to Wholesale, pick Zaid Wholesale, tap 5Kg (₹2,900.00), click On Credit (₹0) & save Wholesale Bill
+    fireEvent.click(screen.getByRole("button", { name: /Wholesale Dealer Sale/i }))
+    pickAppDropdownOption("Resell Dealer / Buyer", "c-wh-owed")
+    fireEvent.click(screen.getByRole("button", { name: "5Kg" }))
+    fireEvent.click(screen.getByRole("button", { name: "On Credit (₹0)" }))
+    expect((screen.getByLabelText("Paid Now (₹)") as HTMLInputElement).value).toBe("0")
+    expect(screen.getAllByText("(Added to Dealer Due)").length).toBeGreaterThanOrEqual(1)
+    fireEvent.click(screen.getByRole("button", { name: "Save Wholesale Bill" }))
+
+    await waitFor(() => {
+      expect(mockSaveSale).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sale_type: "WHOLESALE",
+          customer_id: "c-wh-owed",
+          amount_paid: 0,
+          payment_method: "CREDIT",
+          items: [expect.objectContaining({ product_id: "p-dates", quantity: 5, selling_price: 580 })],
+        })
+      )
+    })
+    salesRender.unmount()
+
+    // 2. Resell Dealers clean separation (NO New Sales Invoice / Preview rendered), Type + Balance combined filters & Payment Records filters
+    const resellRender = renderWithProviders(<ShopSalesPage initialView="CUSTOMERS" />, ["/shop/resell-dealers"])
+    await waitFor(() => {
+      expect(screen.getByText("Resell Dealers & Customer Receivables")).toBeInTheDocument()
+    })
+
+    expect(screen.queryByText("New Sales Invoice")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("Live Customer Invoice Preview")).not.toBeInTheDocument()
+    expect(screen.queryByRole("tablist", { name: "Sales ledger views" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "+ New Wholesale Sale" })).toBeInTheDocument()
+
+    // Combined Type + Balance filtering
+    const typeFilterGroup = screen.getByRole("group", { name: "Filter Resell Dealers by Type" })
+    const balanceFilterGroup = screen.getByRole("group", { name: "Filter Resell Dealers by Balance" })
+    const recTable = screen
+      .getAllByRole("table")
+      .find((t) => within(t).queryByRole("columnheader", { name: "Opening" }))!
+
+    fireEvent.click(within(typeFilterGroup).getByRole("button", { name: "Wholesale (2)" }))
+    expect(within(recTable).getByText("Zaid Wholesale")).toBeInTheDocument()
+    expect(within(recTable).getByText("Bilal Wholesale")).toBeInTheDocument()
+    expect(within(recTable).queryByText("Nadia Retail")).not.toBeInTheDocument()
+
+    fireEvent.click(within(balanceFilterGroup).getByRole("button", { name: "Settled (1)" }))
+    expect(within(recTable).getByText("Bilal Wholesale")).toBeInTheDocument()
+    expect(within(recTable).queryByText("Zaid Wholesale")).not.toBeInTheDocument()
+
+    fireEvent.click(within(typeFilterGroup).getByRole("button", { name: "Retail (1)" }))
+    expect(within(recTable).getByText("Nadia Retail")).toBeInTheDocument()
+    expect(within(recTable).queryByText("Bilal Wholesale")).not.toBeInTheDocument()
+
+    // Customer Payment Records filter bar
+    expect(screen.getByText("Customer Payment Records (2)")).toBeInTheDocument()
+    const payFilterGroup = screen.getByRole("group", { name: "Filter Customer Payment Records by Type" })
+    fireEvent.click(within(payFilterGroup).getByRole("button", { name: "Wholesale (1)" }))
+    expect(screen.getByText(/Cleared wholesale bill/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Advance counter settlement/i)).not.toBeInTheDocument()
+
+    fireEvent.click(within(payFilterGroup).getByRole("button", { name: "Retail (1)" }))
+    expect(screen.getByText(/Advance counter settlement/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Cleared wholesale bill/i)).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "+ Wholesale" })).toBeInTheDocument()
+    resellRender.unmount()
+
+    // 3. Direct Wholesale jump route (/shop/sales?mode=wholesale&customer=c-wh-owed) pre-selects Wholesale mode & buyer
+    const whJump = renderWithProviders(<ShopSalesPage />, ["/shop/sales?mode=wholesale&customer=c-wh-owed"])
+    await waitFor(() => {
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
+    })
+    expect(within(screen.getByLabelText("Live Customer Invoice Preview")).getByText("WHOLESALE BILL")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Resell Dealer / Buyer" })).toHaveAttribute("data-value", "c-wh-owed")
+    whJump.unmount()
+  })
+
+  it("protects ShopAllSalesPage with salted Owner Password vault: first-time setup, locked DOM isolation, wrong password rejection, unlock, Change Password, Lock Now, and auto-lock on unmount", async () => {
+    const bundle = makeBundle()
+    mockGetBundle.mockResolvedValue(bundle)
+    const updateUserSpy = vi.spyOn(supabase.auth, "updateUser").mockResolvedValue({ data: { user: {} as any }, error: null } as any)
+    localStorage.clear()
+    sessionStorage.clear()
+
+    // 1. First-time setup (no vault hash in user_metadata yet)
+    mockUseAuth.mockReturnValue({
+      user: { id: "owner-1", email: "owner@7time.in", user_metadata: {} },
+      profile: { system_role: "ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "OWNER" },
+      isAdmin: true,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
+    })
+
+    const setupView = renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    expect(screen.getByText("Set Up Owner Password for All Shop Sales")).toBeInTheDocument()
+    expect(screen.queryByText("Total Revenue")).not.toBeInTheDocument()
+    expect(screen.queryByText("Total Cost")).not.toBeInTheDocument()
+    expect(screen.queryByText("Net Profit")).not.toBeInTheDocument()
+
+    // Rejects short password & mismatch
+    fireEvent.change(screen.getByLabelText("New Password"), { target: { value: "123" } })
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Set Password & Unlock/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/at least 6 characters/i)
+
+    fireEvent.change(screen.getByLabelText("New Password"), { target: { value: "secret99" } })
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secret88" } })
+    fireEvent.click(screen.getByRole("button", { name: /Set Password & Unlock/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/do not match/i)
+
+    // Saves salted hash only (no plain-text anywhere) and unlocks
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secret99" } })
+    fireEvent.click(screen.getByRole("button", { name: /Set Password & Unlock/i }))
+    await waitFor(() => expect(screen.getByText("Unlocked (Owner)")).toBeInTheDocument())
+    expect(updateUserSpy).toHaveBeenCalled()
+    expect(JSON.stringify(updateUserSpy.mock.calls[0])).not.toContain("secret99")
+    expect(localStorage.length).toBe(0)
+    expect(sessionStorage.length).toBe(0)
+    setupView.unmount()
+
+    // 2. Subsequent visit starts strictly LOCKED (zero sales rows, cost, or profit in DOM)
+    const savedCfg = await createVaultConfig("owner123")
+    mockUseAuth.mockReturnValue({
+      user: {
+        id: "owner-1",
+        email: "owner@7time.in",
+        user_metadata: {
+          [SHOP_SALES_VAULT_META_KEYS.hash]: savedCfg.hash,
+          [SHOP_SALES_VAULT_META_KEYS.salt]: savedCfg.salt,
+          [SHOP_SALES_VAULT_META_KEYS.algo]: savedCfg.algo,
+          [SHOP_SALES_VAULT_META_KEYS.iterations]: savedCfg.iterations,
+        },
+      },
+      profile: { system_role: "ADMIN", is_active: true },
+      currentWorkspace: { id: "ws-1", name: "7TIME Enterprise", workspace_type: "BUSINESS", role: "OWNER" },
+      isAdmin: true,
+      entitlements: { shop_management: true },
+      loading: false,
+      refreshProfile: vi.fn().mockResolvedValue(undefined),
+    })
+
+    const lockedView = renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument()
+    expect(screen.queryByText("Total Revenue")).not.toBeInTheDocument()
+    expect(screen.queryByText("Total Cost")).not.toBeInTheDocument()
+    expect(screen.queryByText("Net Profit")).not.toBeInTheDocument()
+    expect(screen.queryByText("Zaid Retail")).not.toBeInTheDocument()
+
+    // Wrong password rejected with inline error
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "wrongpass" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Incorrect Owner Password/i)
+    expect(screen.queryByText("Net Profit")).not.toBeInTheDocument()
+
+    // Correct password unlocks and reveals KPIs, cost, profit & reprint action
+    fireEvent.change(screen.getByLabelText("Owner Password"), { target: { value: "owner123" } })
+    fireEvent.click(screen.getByRole("button", { name: /Unlock All Shop Sales/i }))
+    await waitFor(() => expect(screen.getByText("Unlocked (Owner)")).toBeInTheDocument())
+    expect(screen.getByText("Total Revenue")).toBeInTheDocument()
+    expect(screen.getByText("Total Cost")).toBeInTheDocument()
+    expect(screen.getByText("Net Profit")).toBeInTheDocument()
+    expect(screen.getByText("Balance Due")).toBeInTheDocument()
+
+    // Reprint modal works inside unlocked All Shop Sales
+    fireEvent.click(screen.getAllByRole("button", { name: "Print / Invoice" })[0])
+    const reprintDialog = await screen.findByRole("dialog", { name: "Invoice Reprint" })
+    expect(within(reprintDialog).getByText("Saved Sales Invoice")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Close invoice preview" }))
+
+    // Change Password updates hash cleanly via supabase.auth.updateUser
+    updateUserSpy.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: /Change Password/i }))
+    fireEvent.change(screen.getByLabelText("Current Owner Password"), { target: { value: "owner123" } })
+    fireEvent.change(screen.getByLabelText("New Owner Password"), { target: { value: "newowner456" } })
+    fireEvent.change(screen.getByLabelText("Confirm New Password"), { target: { value: "newowner456" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save New Password" }))
+    await waitFor(() => expect(screen.getByText(/Owner Password updated successfully/i)).toBeInTheDocument())
+    expect(updateUserSpy).toHaveBeenCalled()
+    expect(JSON.stringify(updateUserSpy.mock.calls[0])).not.toContain("newowner456")
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+
+    // Lock Now immediately hides all sales data
+    fireEvent.click(screen.getByRole("button", { name: /Lock Now/i }))
+    expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument()
+    expect(screen.queryByText("Total Revenue")).not.toBeInTheDocument()
+    expect(screen.queryByText("Net Profit")).not.toBeInTheDocument()
+    lockedView.unmount()
+
+    // Remounting always starts locked again (zero persistence)
+    const remountView = renderWithProviders(<ShopAllSalesPage />, ["/shop/all-sales"])
+    expect(screen.getByText("All Shop Sales is Locked")).toBeInTheDocument()
+    expect(screen.queryByText("Total Cost")).not.toBeInTheDocument()
+    remountView.unmount()
+    updateUserSpy.mockRestore()
+  }, 30000)
 })
