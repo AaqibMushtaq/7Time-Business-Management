@@ -16,6 +16,7 @@ export type ModuleKey =
   | "inventory"
   | "wholesale_sales"
   | "shop_management"
+  | "shop_sales_counter"
   | "deliveries"
   | "reports"
   | "ai_assistant"
@@ -89,5 +90,15 @@ export interface ManagedUserAccount {
     id: string
     name: string
     workspace_type: WorkspaceType
+    role?: WorkspaceRole
+    owner_id?: string
   }>
+}
+
+export function isSalesCounterAccount(user: Pick<ManagedUserAccount, "system_role" | "entitlements">): boolean {
+  if (user.system_role === "SUPER_ADMIN") return false
+  const ents = user.entitlements || []
+  const hasCounter = ents.some((e) => e.module_id === "shop_sales_counter" && e.is_enabled)
+  const hasFullShop = ents.some((e) => e.module_id === "shop_management" && e.is_enabled)
+  return hasCounter && !hasFullShop
 }

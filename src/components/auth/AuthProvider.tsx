@@ -32,6 +32,7 @@ const ALL_MODULES: ModuleKey[] = [
   "inventory",
   "wholesale_sales",
   "shop_management",
+  "shop_sales_counter",
   "deliveries",
   "reports",
   "ai_assistant",
@@ -198,12 +199,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        let isCounterOnly = false
+        if (!entErr && !profileErr) {
+          const hasCounter = Array.isArray(entData) && entData.some((i) => i.module_id === "shop_sales_counter" && i.is_enabled)
+          const hasFullShop = Array.isArray(entData) && entData.some((i) => i.module_id === "shop_management" && i.is_enabled)
+          isCounterOnly = !isSuperAdmin && hasCounter && !hasFullShop
+        }
+
         setWorkspaces(userWorkspaces);
         if (userWorkspaces.length > 0) {
           const userWsKey = getWorkspaceStorageKey(currentUser.id);
           const storedId = typeof localStorage !== "undefined" ? localStorage.getItem(userWsKey) : null;
+          const businessWs = userWorkspaces.find((w) => w.workspace_type === "BUSINESS");
           const matched = storedId ? userWorkspaces.find((w) => w.id === storedId) : null;
-          const resolved = matched || userWorkspaces[0];
+          const isOnShopRoute =
+            typeof window !== "undefined" &&
+            (window.location.hash.includes("/shop") || window.location.pathname.includes("/shop"));
+          const resolved =
+            isCounterOnly && businessWs
+              ? businessWs
+              : isOnShopRoute && businessWs && (!matched || matched.workspace_type === "PERSONAL")
+                ? businessWs
+                : matched || businessWs || userWorkspaces[0];
           setCurrentWorkspace(resolved);
           if (typeof localStorage !== "undefined" && resolved) {
             localStorage.setItem(userWsKey, resolved.id);

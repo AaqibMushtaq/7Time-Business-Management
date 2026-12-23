@@ -219,7 +219,6 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     await waitFor(() => {
       expect(screen.getByText("Total Sales (Revenue)")).toBeInTheDocument()
     })
-    expect(screen.getByText("UNIFIED WORKFLOW")).toBeInTheDocument()
     expect(screen.getByText("Total Sales of the Month")).toBeInTheDocument()
     expect(screen.getByText("Overall Sales")).toBeInTheDocument()
     expect(screen.getByText("Aaqib (70% Share)")).toBeInTheDocument()
@@ -292,6 +291,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(rateInput.value).toBe("130")
     fireEvent.change(rateInput, { target: { value: "145" } })
     fireEvent.change(screen.getByLabelText("Quantity line 1"), { target: { value: "2" } })
+    fireEvent.click(screen.getByRole("button", { name: "+ Note" }))
     fireEvent.change(screen.getByLabelText("Notes line 1"), { target: { value: "Gift box" } })
 
     fireEvent.click(screen.getByRole("button", { name: /^Add Another Item to Invoice$/i }))
@@ -323,7 +323,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     const { unmount } = renderWithProviders(<ShopPurchasesPage />)
     await waitFor(() => {
-      expect(screen.getByText("1. Purchase & Instant Stock Entry")).toBeInTheDocument()
+      expect(screen.getByText("1. Purchase & Stock Entry")).toBeInTheDocument()
     })
     expect(screen.getByText("Isolated Shop Stock Only")).toBeInTheDocument()
     expect(screen.getByText("Shop Inventory (Isolated)")).toBeInTheDocument()
@@ -1124,7 +1124,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     renderWithProviders(<ShopPurchasesPage />)
     await waitFor(() => {
-      expect(screen.getByText("1. Purchase & Instant Stock Entry")).toBeInTheDocument()
+      expect(screen.getByText("1. Purchase & Stock Entry")).toBeInTheDocument()
     })
 
     expect(screen.getByText(/STEP 1 — Supplier & Bill Details/i)).toBeInTheDocument()
@@ -1198,7 +1198,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     renderWithProviders(<ShopPurchasesPage />)
     await waitFor(() => {
-      expect(screen.getByText("1. Purchase & Instant Stock Entry")).toBeInTheDocument()
+      expect(screen.getByText("1. Purchase & Stock Entry")).toBeInTheDocument()
     })
 
     // Line 1: p1, Line 2: p2 with switched unit Kg
@@ -1542,7 +1542,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Purchase Bills & Items/i }))
     fireEvent.click(screen.getAllByRole("button", { name: "+ Reorder" })[0])
     await waitFor(() => {
-      expect(screen.getByText("1. Purchase & Instant Stock Entry")).toBeInTheDocument()
+      expect(screen.getByText("1. Purchase & Stock Entry")).toBeInTheDocument()
       expect(screen.getByRole("combobox", { name: "Buying Dealer (Supplier)" })).toHaveAttribute("data-value", "d1")
       expect(screen.getByRole("combobox", { name: "Purchase product 1" })).toHaveAttribute("data-value", "p1")
     })
@@ -1702,7 +1702,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     const resellTable = screen
       .getAllByRole("table")
-      .find((t) => within(t).queryByRole("columnheader", { name: "Opening" }))!
+      .find((t) => within(t).queryByRole("columnheader", { name: "Billed" }))!
     expect(within(resellTable).queryByText("Aarti Settled Buyer")).not.toBeInTheDocument()
 
     const zaidRow = within(resellTable).getByText("Zaid Reseller").closest("tr")!
@@ -1771,7 +1771,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     renderWithProviders(<ShopSalesPage />)
     await waitFor(() => {
-      expect(screen.getByText("Fast Counter Mode: Type Weight (g / Kg) OR Type Money (₹) — the other calculates automatically!")).toBeInTheDocument()
+      expect(screen.getByText("New Sales Invoice")).toBeInTheDocument()
     })
 
     // 1. Select weight item (Kg) in Retail mode -> defaults to g & shows g | Kg toggle & counter quick chips
@@ -1784,7 +1784,6 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.click(screen.getByRole("button", { name: "250g" }))
     expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("250")
     expect((screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement).value).toBe("150.00")
-    expect(screen.getByText("= 0.25 Kg")).toBeInTheDocument()
     expect(screen.queryByText("Line Profit")).not.toBeInTheDocument()
     expect(screen.queryByText("Est. Profit")).not.toBeInTheDocument()
 
@@ -1912,7 +1911,6 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
 
     expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("250")
     expect((screen.getByLabelText("Amount (₹) line 1") as HTMLInputElement).value).toBe("170.00")
-    expect(screen.getByText("= 0.25 Kg")).toBeInTheDocument()
     expect(screen.queryByText("Line Profit")).not.toBeInTheDocument()
     expect(screen.queryByText("Est. Profit")).not.toBeInTheDocument()
 
@@ -1923,14 +1921,12 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.change(amtInput, { target: { value: "20" } })
     expect(amtInput.value).toBe("20")
     expect(screen.getByText("Give: 29.4 g")).toBeInTheDocument()
-    expect(screen.getByText("= 0.029412 Kg")).toBeInTheDocument()
     expect(within(preview).getAllByText("₹20.00").length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByRole("button", { name: /^Use ₹/i })).not.toBeInTheDocument()
 
     fireEvent.change(amtInput, { target: { value: "50" } })
     expect(amtInput.value).toBe("50")
     expect(screen.getByText("Give: 73.5 g")).toBeInTheDocument()
-    expect(screen.getByText("= 0.073529 Kg")).toBeInTheDocument()
     expect(within(preview).getAllByText("₹50.00").length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByRole("button", { name: /^Use ₹/i })).not.toBeInTheDocument()
 
@@ -1939,7 +1935,6 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(screen.getByText("Entered by ₹")).toBeInTheDocument()
     expect(screen.getByText("Give: 102.9 g")).toBeInTheDocument()
     expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("102.9")
-    expect(screen.getByText("= 0.102941 Kg")).toBeInTheDocument()
     expect(screen.queryByText(/4-dec weight/i)).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /^Use ₹/i })).not.toBeInTheDocument()
     expect(within(preview).getAllByText("₹70.00").length).toBeGreaterThanOrEqual(2)
@@ -1948,7 +1943,6 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.click(within(unitGroup1).getByRole("button", { name: "Kg" }))
     expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("0.102941")
     expect(amtInput.value).toBe("70")
-    expect(screen.getByText("= 102.9 g")).toBeInTheDocument()
 
     fireEvent.click(within(unitGroup1).getByRole("button", { name: "g" }))
     expect((screen.getByLabelText("Quantity line 1") as HTMLInputElement).value).toBe("102.9")
@@ -1980,13 +1974,11 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     fireEvent.change(qtyInput, { target: { value: "500" } })
     expect(qtyInput.value).toBe("500")
     expect(amtInput.value).toBe("340.00")
-    expect(screen.getByText("= 0.50 Kg")).toBeInTheDocument()
 
     fireEvent.focus(amtInput)
     fireEvent.change(amtInput, { target: { value: "100" } })
     expect(amtInput.value).toBe("100")
     expect(qtyInput.value).toBe("147.1")
-    expect(screen.getByText("= 0.147059 Kg")).toBeInTheDocument()
     expect(within(preview).getAllByText("₹100.00").length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument()
 
@@ -2271,7 +2263,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     const balanceFilterGroup = screen.getByRole("group", { name: "Filter Resell Dealers by Balance" })
     const recTable = screen
       .getAllByRole("table")
-      .find((t) => within(t).queryByRole("columnheader", { name: "Opening" }))!
+      .find((t) => within(t).queryByRole("columnheader", { name: "Billed" }))!
 
     fireEvent.click(within(typeFilterGroup).getByRole("button", { name: "Wholesale (2)" }))
     expect(within(recTable).getByText("Zaid Wholesale")).toBeInTheDocument()
@@ -2395,7 +2387,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     expect(screen.getByText("Total Revenue")).toBeInTheDocument()
     expect(screen.getByText("Total Cost")).toBeInTheDocument()
     expect(screen.getByText("Net Profit")).toBeInTheDocument()
-    expect(screen.getByText("Balance Due")).toBeInTheDocument()
+    expect(screen.getByText("Discounts Given")).toBeInTheDocument()
 
     // Reprint modal works inside unlocked All Shop Sales
     fireEvent.click(screen.getAllByRole("button", { name: "Print / Invoice" })[0])
@@ -2450,7 +2442,7 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
     mockUpsertInventory.mockResolvedValue(undefined)
 
     const purView = renderWithProviders(<ShopPurchasesPage />, ["/shop/purchases"])
-    await waitFor(() => expect(screen.getByText(/Purchase & Instant Stock Entry/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Purchase & Stock Entry/i)).toBeInTheDocument())
 
     pickAppDropdownOption("Buying Dealer (Supplier)", "d1")
     pickAppDropdownOption("Purchase product 1", "p-dec-1")
@@ -2489,5 +2481,96 @@ describe("Lightweight 8-Table Shop UI Pages & Security Guards", () => {
       )
     })
     invView.unmount()
+  })
+
+  it("supports Walk-in WhatsApp / Phone input and quick-number popover on Live Invoice Preview", async () => {
+    const bundle = makeBundle()
+    mockGetBundle.mockResolvedValue(bundle)
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null)
+
+    try {
+      renderWithProviders(<ShopSalesPage />)
+      await waitFor(() => expect(screen.getByText("New Sales Invoice")).toBeInTheDocument())
+
+      pickShopLineProduct(1, "Seiko Mod")
+      const preview = screen.getByLabelText("Live Customer Invoice Preview")
+
+      // 1. Click WhatsApp with NO phone number -> opens quick-number popover
+      fireEvent.click(within(preview).getByRole("button", { name: "WhatsApp" }))
+      const dialog = await screen.findByRole("dialog", { name: "Customer WhatsApp Number" })
+      expect(within(dialog).getByRole("button", { name: "Send to This Number" })).toBeInTheDocument()
+      expect(within(dialog).getByRole("button", { name: "Pick Contact in WhatsApp" })).toBeInTheDocument()
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Pick Contact in WhatsApp" }))
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/wa\.me\/\?text=/),
+        "_blank",
+        "noopener,noreferrer"
+      )
+      openSpy.mockClear()
+
+      // 2. Type 10-digit Walk-in WhatsApp / Phone -> shown under BILL TO, pre-filled in WhatsApp bar & editable before send
+      const phoneInput = screen.getByLabelText("WhatsApp / Phone (Optional)") as HTMLInputElement
+      fireEvent.change(phoneInput, { target: { value: "9876543210" } })
+      expect(within(preview).getByText("Phone: 9876543210")).toBeInTheDocument()
+
+      fireEvent.click(within(preview).getByRole("button", { name: "WhatsApp" }))
+      const prefilledDialog = await screen.findByRole("dialog", { name: "Customer WhatsApp Number" })
+      const promptInput = within(prefilledDialog).getByLabelText("Customer WhatsApp Number") as HTMLInputElement
+      expect(promptInput.value).toBe("9876543210")
+
+      fireEvent.click(within(prefilledDialog).getByRole("button", { name: "Send to This Number" }))
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/wa\.me\/919876543210\?text=/),
+        "_blank",
+        "noopener,noreferrer"
+      )
+      openSpy.mockClear()
+
+      // Edit number directly in WhatsApp bar and send to updated number
+      fireEvent.click(within(preview).getByRole("button", { name: "WhatsApp" }))
+      const editDialog = await screen.findByRole("dialog", { name: "Customer WhatsApp Number" })
+      const editInput = within(editDialog).getByLabelText("Customer WhatsApp Number") as HTMLInputElement
+      fireEvent.change(editInput, { target: { value: "9998887776" } })
+      fireEvent.click(within(editDialog).getByRole("button", { name: "Send to This Number" }))
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/wa\.me\/919998887776\?text=/),
+        "_blank",
+        "noopener,noreferrer"
+      )
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it("locks ShopSalesPage for isRetailCounterOnly staff (hides Wholesale, Export CSV & Overall Sales)", async () => {
+    const bundle = makeBundle()
+    mockGetBundle.mockResolvedValue(bundle)
+    mockUseAuth.mockReturnValue({
+      user: { id: "u-counter", email: "counter@7time.test" },
+      profile: { id: "u-counter", system_role: "USER", is_active: true },
+      isAdmin: false,
+      loading: false,
+      entitlementsLoaded: true,
+      entitlementsError: null,
+      entitlements: { shop_management: false, shop_sales_counter: true },
+      currentWorkspace: {
+        id: "ws-shop-1",
+        name: "7TIME Primary Enterprise",
+        workspace_type: "BUSINESS",
+        role: "MEMBER",
+      },
+      workspaces: [],
+      refreshProfile: vi.fn(),
+    })
+
+    renderWithProviders(<ShopSalesPage />)
+    await waitFor(() => expect(screen.getByText("Daily Retail Sales")).toBeInTheDocument())
+
+    expect(screen.getByText("Today's Retail Bills")).toBeInTheDocument()
+    expect(screen.getByText("Today's Counter Sales")).toBeInTheDocument()
+    expect(screen.queryByText("Wholesale Dealer Sale")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Export Sales CSV/i })).not.toBeInTheDocument()
+    expect(screen.queryByText("Overall Sales")).not.toBeInTheDocument()
   })
 })

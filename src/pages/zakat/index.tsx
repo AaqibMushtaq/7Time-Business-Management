@@ -333,8 +333,7 @@ export default function ZakatPage() {
       {/* 1. Page Header */}
       <PageHeader
         title="Zakat Tracker"
-        description="Classical Hanafi wealth ledger, automatic precious metal revaluation, and lunar Hawl anniversary tracking."
-        badge={{ label: "Hanafi Fiqh Engine", variant: "brand" }}
+        description="Wealth ledger, live gold & silver rates, and Hawl tracking."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button

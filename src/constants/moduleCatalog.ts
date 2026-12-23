@@ -93,6 +93,13 @@ export const MODULE_CATALOG: ModuleMeta[] = [
     icon: Store,
   },
   {
+    id: "shop_sales_counter",
+    name: "Daily Retail Sales Counter",
+    category: "BUSINESS",
+    description: "Retail-only sales counter billing and live Retail sales history (no cost, profit, wholesale, or edit/delete access).",
+    icon: ShoppingCart,
+  },
+  {
     id: "deliveries",
     name: "Deliveries",
     category: "BUSINESS",

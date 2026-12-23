@@ -107,6 +107,7 @@ export interface ShopSaleItem {
   quantity: number
   unit_cost: number
   selling_price: number
+  discount_amount?: number
   line_total: number
   notes?: string | null
   created_at?: string
@@ -118,8 +119,10 @@ export interface ShopSale {
   workspace_id: string
   sale_type: ShopSaleType
   customer_id?: string | null
+  customer_phone?: string | null
   sale_date: string
   status: ShopSaleStatus
+  discount_total?: number
   total_amount: number
   total_cost: number
   amount_paid: number
@@ -128,6 +131,7 @@ export interface ShopSale {
   payment_method: string
   notes?: string | null
   idempotency_key?: string | null
+  created_by?: string | null
   cancelled_at?: string | null
   cancel_reason?: string | null
   created_at?: string

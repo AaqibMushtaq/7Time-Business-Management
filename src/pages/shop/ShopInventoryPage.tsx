@@ -438,8 +438,7 @@ export default function ShopInventoryPage() {
     <PageContainer className="space-y-5">
       <PageHeader
         title="Shop Inventory"
-        badge="Isolated Shop Stock"
-        description="All products with isolated Shop quantities, product photos, prices, margins & one-click Restock / Edit / Sell actions."
+        description="Products, stock levels, prices, and quick actions."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -732,7 +731,7 @@ export default function ShopInventoryPage() {
         /* List View (Compact Table) */
         <SectionCard
           title="Shop Products List"
-          description="Compact table view with product thumbnails, isolated Shop stock, prices & margins"
+          description="Products, stock levels, buy cost, and selling rates."
         >
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
@@ -740,7 +739,7 @@ export default function ShopInventoryPage() {
                 <tr>
                   <th className="text-left px-3 py-2">Product</th>
                   <th className="text-left px-3 py-2">Supplier</th>
-                  <th className="text-right px-3 py-2">Isolated Shop Stock</th>
+                  <th className="text-right px-3 py-2">Shop Stock</th>
                   <th className="text-right px-3 py-2">Buy Cost</th>
                   <th className="text-right px-3 py-2">Retail</th>
                   <th className="text-right px-3 py-2">Wholesale</th>

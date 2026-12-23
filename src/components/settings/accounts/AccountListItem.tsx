@@ -1,5 +1,5 @@
-import type { ManagedUserAccount } from "@/types/auth"
-import { ShieldCheck, Phone } from "lucide-react"
+import { isSalesCounterAccount, type ManagedUserAccount } from "@/types/auth"
+import { ShieldCheck, Phone, ShoppingCart } from "lucide-react"
 
 interface AccountListItemProps {
   user: ManagedUserAccount
@@ -15,6 +15,7 @@ export function AccountListItem({
   onSelect,
 }: AccountListItemProps) {
   const isSuperAdmin = user.system_role === "SUPER_ADMIN"
+  const isSalesCounter = isSalesCounterAccount(user)
   const enabledCount = user.entitlements.filter((e) => e.is_enabled).length
   const initial = (user.full_name || user.email || "U").charAt(0).toUpperCase()
 
@@ -90,6 +91,11 @@ export function AccountListItem({
             <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
               <ShieldCheck className="w-3 h-3" />
               Super Admin
+            </span>
+          ) : isSalesCounter ? (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+              <ShoppingCart className="w-3 h-3" />
+              Retail Counter
             </span>
           ) : (
             <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">

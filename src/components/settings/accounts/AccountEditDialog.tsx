@@ -1,15 +1,31 @@
 import { useState } from "react"
-import type { ManagedUserAccount } from "@/types/auth"
+import { isSalesCounterAccount, type ManagedUserAccount } from "@/types/auth"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { AppDropdown, type AppDropdownOption } from "@/components/ui/AppDropdown"
 import { Pencil, Loader2, AlertCircle, X, ShieldCheck } from "lucide-react"
+
+const ACCESS_ROLE_OPTIONS: AppDropdownOption<"STANDARD" | "SALES_COUNTER">[] = [
+  { value: "STANDARD", label: "Standard Member", subtitle: "Custom module permissions" },
+  {
+    value: "SALES_COUNTER",
+    label: "Sales Counter (Retail Only)",
+    subtitle: "Auto-links BUSINESS workspace & Retail billing only",
+  },
+]
 
 interface AccountEditDialogProps {
   isOpen: boolean
   onClose: () => void
   user: ManagedUserAccount | null
-  onSave: (data: { userId: string; full_name?: string; email?: string; phone?: string }) => Promise<void>
+  onSave: (data: {
+    userId: string
+    full_name?: string
+    email?: string
+    phone?: string
+    accessPreset?: "STANDARD" | "SALES_COUNTER"
+  }) => Promise<void>
   isSaving: boolean
 }
 
@@ -23,6 +39,9 @@ export function AccountEditDialog({
   const [fullName, setFullName] = useState(user?.full_name || "")
   const [email, setEmail] = useState(user?.email || "")
   const [phone, setPhone] = useState(user?.phone || "")
+  const [accessPreset, setAccessPreset] = useState<"STANDARD" | "SALES_COUNTER">(
+    user && isSalesCounterAccount(user) ? "SALES_COUNTER" : "STANDARD"
+  )
   const [error, setError] = useState<string | null>(null)
   const [prevOpen, setPrevOpen] = useState(isOpen)
   const [prevUser, setPrevUser] = useState(user)
@@ -34,6 +53,7 @@ export function AccountEditDialog({
       setFullName(user.full_name || "")
       setEmail(user.email || "")
       setPhone(user.phone || "")
+      setAccessPreset(isSalesCounterAccount(user) ? "SALES_COUNTER" : "STANDARD")
       setError(null)
     }
   }
@@ -74,6 +94,7 @@ export function AccountEditDialog({
         full_name: trimmedName,
         email: trimmedEmail,
         phone: trimmedPhone || undefined,
+        accessPreset: isSuperAdmin ? undefined : accessPreset,
       })
       onClose()
     } catch (err: any) {
@@ -181,6 +202,27 @@ export function AccountEditDialog({
               className="rounded-xl text-sm"
             />
           </div>
+
+          {!isSuperAdmin && (
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                Access Role / Preset
+              </Label>
+              <AppDropdown<"STANDARD" | "SALES_COUNTER">
+                variant="simple"
+                ariaLabel="Access Role / Preset"
+                options={ACCESS_ROLE_OPTIONS}
+                value={accessPreset}
+                onValueChange={(val) => setAccessPreset(val)}
+                disabled={isSaving}
+              />
+              {accessPreset === "SALES_COUNTER" && (
+                <p className="text-[11px] text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5">
+                  Automatically grants <strong>Daily Retail Sales Counter</strong> only and links the Admin&apos;s <strong>BUSINESS</strong> workspace as <strong>Member</strong>.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Action Buttons */}
           <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-2">

@@ -180,9 +180,6 @@ describe("ZakatPage Component", () => {
       expect(screen.getByText("Zakat Tracker")).toBeDefined()
     })
 
-    // Check Hanafi badge
-    expect(screen.getByText("Hanafi Fiqh Engine")).toBeDefined()
-
     // Check Metrics
     expect(screen.getByText("Net Eligible Wealth")).toBeDefined()
     expect(screen.getByText("Nisab Threshold (SILVER)")).toBeDefined()

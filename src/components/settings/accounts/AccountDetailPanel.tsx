@@ -1,5 +1,5 @@
 import { useState } from "react"
-import type { ManagedUserAccount, ModuleKey } from "@/types/auth"
+import { isSalesCounterAccount, type ManagedUserAccount, type ModuleKey, type WorkspaceRole } from "@/types/auth"
 import { AccountModuleGrid } from "./AccountModuleGrid"
 import { AccountWorkspacesTab } from "./AccountWorkspacesTab"
 import { Button } from "@/components/ui/button"
@@ -23,11 +23,15 @@ import {
 export interface AccountDetailPanelProps {
   user: ManagedUserAccount | null
   currentUserId?: string
+  availableBusinessWorkspaces?: Array<{ id: string; name: string }>
   onEdit: (user: ManagedUserAccount) => void
   onDelete: (user: ManagedUserAccount) => void
   onResetPassword: (user: ManagedUserAccount) => void
   onToggleSuspend: (user: ManagedUserAccount) => void
   onToggleModule: (userId: string, moduleKey: ModuleKey, currentEnabled: boolean) => Promise<void>
+  onAssignWorkspace?: (userId: string, workspaceId: string, role: WorkspaceRole) => Promise<void>
+  onRemoveWorkspace?: (userId: string, workspaceId: string) => Promise<void>
+  isUpdatingWorkspace?: boolean
   isTogglingModule: boolean
   pendingModuleId: ModuleKey | null
   activeTab: "modules" | "details" | "workspaces"
@@ -37,11 +41,15 @@ export interface AccountDetailPanelProps {
 export function AccountDetailPanel({
   user,
   currentUserId,
+  availableBusinessWorkspaces,
   onEdit,
   onDelete,
   onResetPassword,
   onToggleSuspend,
   onToggleModule,
+  onAssignWorkspace,
+  onRemoveWorkspace,
+  isUpdatingWorkspace,
   isTogglingModule,
   pendingModuleId,
   activeTab,
@@ -67,6 +75,7 @@ export function AccountDetailPanel({
   }
 
   const isSuperAdmin = user.system_role === "SUPER_ADMIN"
+  const isSalesCounter = isSalesCounterAccount(user)
   const isSelf = Boolean(currentUserId && user.id === currentUserId)
   const isSuspended = !user.is_active
 
@@ -139,6 +148,10 @@ export function AccountDetailPanel({
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-50 text-purple-700 border border-purple-200">
                     <Shield className="w-3.5 h-3.5 fill-current" />
                     Super Admin
+                  </span>
+                ) : isSalesCounter ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                    Role: Sales Counter (Retail Only)
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
@@ -495,7 +508,13 @@ export function AccountDetailPanel({
 
         {activeTab === "workspaces" && (
           <div className="space-y-4">
-            <AccountWorkspacesTab user={user} />
+            <AccountWorkspacesTab
+              user={user}
+              availableBusinessWorkspaces={availableBusinessWorkspaces}
+              onAssignWorkspace={onAssignWorkspace}
+              onRemoveWorkspace={onRemoveWorkspace}
+              isUpdating={isUpdatingWorkspace}
+            />
           </div>
         )}
       </div>

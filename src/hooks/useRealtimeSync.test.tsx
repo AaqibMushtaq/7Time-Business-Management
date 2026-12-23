@@ -141,22 +141,23 @@ describe("useRealtimeSync hook", () => {
     expect(result.current.isConnected).toBe(false)
     expect(invalidateSpy).not.toHaveBeenCalled()
 
-    // Reconnect: triggers one full refresh (17 query keys)
+    // Reconnect: triggers one full refresh (18 query keys)
     act(() => {
       ;(supabase as any)._triggerStatus("SUBSCRIBED")
     })
     expect(result.current.isConnected).toBe(true)
-    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+    expect(invalidateSpy).toHaveBeenCalledTimes(18)
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["dashboardStats"] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["customerCredits"] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["resellerPayments"] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["shopWorkspace"] })
 
     // Repeated SUBSCRIBED must not duplicate refresh
     act(() => {
       ;(supabase as any)._triggerStatus("SUBSCRIBED")
       ;(supabase as any)._triggerStatus("SUBSCRIBED")
     })
-    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+    expect(invalidateSpy).toHaveBeenCalledTimes(18)
   })
 
   it("triggers another refetchAll on a second disconnect/reconnect cycle", () => {
@@ -169,7 +170,7 @@ describe("useRealtimeSync hook", () => {
       ;(supabase as any)._triggerStatus("SUBSCRIBED")
     })
     expect(result.current.isConnected).toBe(true)
-    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+    expect(invalidateSpy).toHaveBeenCalledTimes(18)
 
     // Cycle 2: TIMED_OUT -> CHANNEL_ERROR -> SUBSCRIBED
     act(() => {
@@ -177,13 +178,13 @@ describe("useRealtimeSync hook", () => {
       ;(supabase as any)._triggerStatus("CHANNEL_ERROR")
     })
     expect(result.current.isConnected).toBe(false)
-    expect(invalidateSpy).toHaveBeenCalledTimes(17)
+    expect(invalidateSpy).toHaveBeenCalledTimes(18)
 
     act(() => {
       ;(supabase as any)._triggerStatus("SUBSCRIBED")
     })
     expect(result.current.isConnected).toBe(true)
-    expect(invalidateSpy).toHaveBeenCalledTimes(34)
+    expect(invalidateSpy).toHaveBeenCalledTimes(36)
   })
 
   it("does not trigger spurious refresh when subscription is replaced on user change", () => {

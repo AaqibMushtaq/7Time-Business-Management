@@ -103,6 +103,7 @@ describe("AccountEditDialog Component", () => {
         full_name: "Basit Mushtaq",
         email: "basit@example.com",
         phone: "+91 98765 43210",
+        accessPreset: "STANDARD",
       })
       expect(onClose).toHaveBeenCalled()
     })
