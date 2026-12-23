@@ -93,9 +93,11 @@ describe("shopService 8-Table CRUD, Multi-Product RPCs & Security Boundaries", (
       p_payment_method: "UPI",
       p_notes: "Bulk box order",
       p_items: [
-        { product_id: "prod-1", quantity: 4, selling_price: 200, unit_cost: 120, notes: "Line 1" },
-        { product_id: "prod-2", quantity: 2, selling_price: 150, notes: "Line 2" },
+        { product_id: "prod-1", quantity: 4, selling_price: 200, discount_amount: 0, unit_cost: 120, notes: "Line 1" },
+        { product_id: "prod-2", quantity: 2, selling_price: 150, discount_amount: 0, notes: "Line 2" },
       ],
+      p_idempotency_key: undefined,
+      p_customer_phone: null,
     })
   })
 

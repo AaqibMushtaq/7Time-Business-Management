@@ -8,10 +8,13 @@ import {
   resetUserPassword,
   deleteManagedUser,
   updateManagedUser,
+  assignUserWorkspace,
+  removeUserWorkspace,
+  setUserAccessPreset,
   type CreateUserInput,
 } from "@/services/adminService"
 import { useAuth } from "@/components/auth/useAuth"
-import type { ManagedUserAccount, ModuleKey } from "@/types/auth"
+import type { ManagedUserAccount, ModuleKey, WorkspaceRole } from "@/types/auth"
 import { AccountSummaryCards } from "@/components/settings/accounts/AccountSummaryCards"
 import { AccountDirectory } from "@/components/settings/accounts/AccountDirectory"
 import { AccountDetailPanel } from "@/components/settings/accounts/AccountDetailPanel"
@@ -31,8 +34,15 @@ import {
 } from "lucide-react"
 
 export default function AccountManagement() {
-  const { user: currentAuthUser } = useAuth()
+  const { user: currentAuthUser, workspaces: authWorkspaces } = useAuth()
   const queryClient = useQueryClient()
+  const availableBusinessWorkspaces = useMemo(
+    () =>
+      (authWorkspaces || [])
+        .filter((w) => w.workspace_type === "BUSINESS")
+        .map((w) => ({ id: w.id, name: w.name })),
+    [authWorkspaces]
+  )
 
   // Selected User State
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
@@ -239,13 +249,77 @@ export default function AccountManagement() {
     await resetPasswordMutation.mutateAsync({ userId, newPw })
   }
 
+  const assignWorkspaceMutation = useMutation({
+    mutationFn: ({
+      userId,
+      workspaceId,
+      role,
+    }: {
+      userId: string
+      workspaceId: string
+      role: WorkspaceRole
+    }) => assignUserWorkspace(userId, workspaceId, role),
+    onSuccess: (_, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["adminManagedUsers"] })
+      setNotification({
+        type: "success",
+        message: `Workspace role updated to ${vars.role} successfully.`,
+      })
+    },
+    onError: (err: any) => {
+      setNotification({
+        type: "error",
+        message: `Failed to assign workspace role: ${err?.message || "Unknown error"}`,
+      })
+    },
+  })
+
+  const removeWorkspaceMutation = useMutation({
+    mutationFn: ({ userId, workspaceId }: { userId: string; workspaceId: string }) =>
+      removeUserWorkspace(userId, workspaceId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["adminManagedUsers"] })
+      setNotification({
+        type: "success",
+        message: "Workspace membership removed successfully.",
+      })
+    },
+    onError: (err: any) => {
+      setNotification({
+        type: "error",
+        message: `Failed to remove workspace access: ${err?.message || "Unknown error"}`,
+      })
+    },
+  })
+
   const handleSaveEdit = async (data: {
     userId: string
     full_name?: string
     email?: string
     phone?: string
+    accessPreset?: "STANDARD" | "SALES_COUNTER"
   }) => {
-    await updateMutation.mutateAsync(data)
+    await updateMutation.mutateAsync({
+      userId: data.userId,
+      full_name: data.full_name,
+      email: data.email,
+      phone: data.phone,
+    })
+    if (data.accessPreset) {
+      await setUserAccessPreset(
+        data.userId,
+        data.accessPreset,
+        availableBusinessWorkspaces[0]?.id
+      )
+      queryClient.invalidateQueries({ queryKey: ["adminManagedUsers"] })
+      setNotification({
+        type: "success",
+        message:
+          data.accessPreset === "SALES_COUNTER"
+            ? "Account updated to Sales Counter (Retail Only) and linked to BUSINESS workspace."
+            : "Account profile and access role updated.",
+      })
+    }
   }
 
   const handleCreateUser = async (data: {
@@ -372,11 +446,21 @@ export default function AccountManagement() {
           <AccountDetailPanel
             user={selectedUser}
             currentUserId={currentAuthUser?.id}
+            availableBusinessWorkspaces={availableBusinessWorkspaces}
             onEdit={(u) => setUserToEdit(u)}
             onDelete={(u) => setUserToDelete(u)}
             onResetPassword={(u) => setUserToResetPw(u)}
             onToggleSuspend={(u) => setUserToSuspend(u)}
             onToggleModule={handleToggleModule}
+            onAssignWorkspace={async (userId, workspaceId, role) => {
+              await assignWorkspaceMutation.mutateAsync({ userId, workspaceId, role })
+            }}
+            onRemoveWorkspace={async (userId, workspaceId) => {
+              await removeWorkspaceMutation.mutateAsync({ userId, workspaceId })
+            }}
+            isUpdatingWorkspace={
+              assignWorkspaceMutation.isPending || removeWorkspaceMutation.isPending
+            }
             isTogglingModule={toggleModuleMutation.isPending}
             pendingModuleId={pendingModuleId}
             activeTab={activeTab}

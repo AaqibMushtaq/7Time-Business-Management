@@ -57,7 +57,7 @@ export function AccountModuleGrid({
             >
               {cat === "ALL" && "All Modules (12)"}
               {cat === "PERSONAL" && "Personal (2)"}
-              {cat === "BUSINESS" && "Business (9)"}
+              {cat === "BUSINESS" && "Business (10)"}
               {cat === "OTHER" && "Other (1)"}
             </button>
           ))}

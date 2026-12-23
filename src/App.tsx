@@ -26,6 +26,7 @@ const ResellerDetailPage = lazy(() => import("./pages/resellers/ResellerDetailPa
 const WholesaleSalesPage = lazy(() => import("./pages/wholesale"))
 const ShopDashboardPage = lazy(() => import("./pages/shop"))
 const ShopSalesPage = lazy(() => import("./pages/shop/ShopSalesPage"))
+const ShopSalesHistoryPage = lazy(() => import("./pages/shop/ShopSalesHistoryPage"))
 const ShopAllSalesPage = lazy(() => import("./pages/shop/ShopAllSalesPage"))
 const ShopPurchasesPage = lazy(() => import("./pages/shop/ShopPurchasesPage"))
 const ShopInventoryPage = lazy(() => import("./pages/shop/ShopInventoryPage"))
@@ -175,8 +176,13 @@ function App() {
                       </ModuleRouteGuard>
                     } />
                     <Route path="shop/sales" element={
-                      <ModuleRouteGuard module="shop_management">
+                      <ModuleRouteGuard anyOf={["shop_management", "shop_sales_counter"]}>
                         <ShopSalesPage />
+                      </ModuleRouteGuard>
+                    } />
+                    <Route path="shop/sales-history" element={
+                      <ModuleRouteGuard anyOf={["shop_management", "shop_sales_counter"]}>
+                        <ShopSalesHistoryPage />
                       </ModuleRouteGuard>
                     } />
                     <Route path="shop/all-sales" element={

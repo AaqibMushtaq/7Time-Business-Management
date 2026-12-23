@@ -43,6 +43,7 @@ import {
   resolveShopCustomerPaymentSaleType,
   roundINR,
   roundQty,
+  sanitizeDecimalInput,
   sanitizeCounterInput,
   subtractINR,
   suggestShopInvoiceNumber,
@@ -89,6 +90,7 @@ interface DraftLine {
   rawWeightInput: string
   rawAmountInput: string
   sellingPrice: string
+  discountAmount: string
   unitCost?: number
   isCustomPrice: boolean
   notes: string
@@ -106,6 +108,7 @@ function createBlankInvoiceLine(): DraftLine {
     rawWeightInput: "1",
     rawAmountInput: "0",
     sellingPrice: "0",
+    discountAmount: "0",
     isCustomPrice: false,
     notes: "",
   }
@@ -145,7 +148,10 @@ function computeDraftLineMetrics(
       sellingRate: safeRate,
       preferredWeightUnit: line.unitManuallyLocked ? line.weightUnit : undefined,
     })
-    const lineTotal = rev.reconciledAmount
+    const grossTotal = rev.reconciledAmount
+    const rawDisc = Number(line.discountAmount || 0)
+    const discountAmount = Number.isFinite(rawDisc) && rawDisc > 0 ? Math.min(grossTotal, roundINR(rawDisc)) : 0
+    const lineTotal = roundINR(Math.max(0, grossTotal - discountAmount))
     return {
       prod,
       inv,
@@ -156,6 +162,8 @@ function computeDraftLineMetrics(
       baseQuantity: rev.baseQuantity,
       qtyInKg: rev.qtyInKg,
       qtyInGrams: rev.qtyInGrams,
+      grossTotal,
+      discountAmount,
       lineTotal,
     }
   }
@@ -169,6 +177,10 @@ function computeDraftLineMetrics(
     catalogUnit: normCatalogUnit,
     sellingRate: safeRate,
   })
+  const grossTotal = calc.lineTotal
+  const rawDisc = Number(line.discountAmount || 0)
+  const discountAmount = Number.isFinite(rawDisc) && rawDisc > 0 ? Math.min(grossTotal, roundINR(rawDisc)) : 0
+  const lineTotal = roundINR(Math.max(0, grossTotal - discountAmount))
   return {
     prod,
     inv,
@@ -179,7 +191,9 @@ function computeDraftLineMetrics(
     baseQuantity: calc.baseQuantity,
     qtyInKg: calc.qtyInKg,
     qtyInGrams: calc.qtyInGrams,
-    lineTotal: calc.lineTotal,
+    grossTotal,
+    discountAmount,
+    lineTotal,
   }
 }
 
@@ -203,7 +217,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { data: bundle, workspaceId, isLoading, isError, error, canRetry, canWriteShop, refetch, invalidateShop } =
+  const { data: bundle, workspaceId, isLoading, isError, error, canRetry, canWriteShop, isRetailCounterOnly, refetch, invalidateShop } =
     useShopWorkspaceBundle()
   const deleteRecordMutation = useDeleteShopRecord(workspaceId)
 
@@ -238,7 +252,12 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
   const [saleDate, setSaleDate] = useState(() => getShopLocalDate())
   const [invoiceNumber, setInvoiceNumber] = useState("")
   const [invoiceNumberTouched, setInvoiceNumberTouched] = useState(false)
+  const [editingInvoiceNo, setEditingInvoiceNo] = useState(false)
+  const [expandedLineNotes, setExpandedLineNotes] = useState<Record<string, boolean>>({})
+  const [showOrderNote, setShowOrderNote] = useState(false)
+  const [showPaymentMoreOptions, setShowPaymentMoreOptions] = useState(false)
   const [customerId, setCustomerId] = useState("")
+  const [walkInPhone, setWalkInPhone] = useState("")
   const [lines, setLines] = useState<DraftLine[]>(() => [createBlankInvoiceLine()])
   const [activeLineKey, setActiveLineKey] = useState<string>("")
   const [amountPaid, setAmountPaid] = useState("0")
@@ -360,6 +379,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
           rawWeightInput: "1",
           rawAmountInput: defPrice > 0 ? firstCalc.lineTotal.toFixed(2) : "0",
           sellingPrice: String(defPrice),
+          discountAmount: "0",
           unitCost: inv?.costPrice ?? prod.buying_cost ?? 0,
           isCustomPrice: false,
           notes: "",
@@ -904,6 +924,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
     setInvoiceNumber("")
     setInvoiceNumberTouched(false)
     setCustomerId("")
+    setWalkInPhone("")
     setLines([fresh])
     setActiveLineKey(fresh.key)
     setAmountPaid("0")
@@ -964,13 +985,26 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
             quantity: m.baseQuantity,
             unitCost: m.unitCost,
             sellingPrice: m.safeRate,
+            discountAmount: m.discountAmount,
             notes: l.notes,
           }
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x))
       if (!validLines.length) return { error: null, result: null }
-      const result = calculateSaleDraftTotals(validLines, Number(amountPaid || 0))
-      return { error: null, result }
+      const base = calculateSaleDraftTotals(validLines, Number(amountPaid || 0))
+      const totalDiscount = roundINR(validLines.reduce((acc, vl) => acc + (vl.discountAmount || 0), 0))
+      const netTotal = roundINR(Math.max(0, base.totalAmount - totalDiscount))
+      const paid = Math.min(netTotal, Math.max(0, roundINR(Number(amountPaid || 0))))
+      return {
+        error: null,
+        result: {
+          ...base,
+          totalAmount: netTotal,
+          amountPaid: paid,
+          balanceDue: Math.max(0, roundINR(netTotal - paid)),
+          totalDiscount,
+        },
+      }
     } catch (e) {
       return { error: (e as Error).message, result: null }
     }
@@ -989,25 +1023,29 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
           baseQuantity: m.baseQuantity,
           catalogUnit: m.normCatalogUnit,
           sellingRate: m.safeRate,
+          discountAmount: m.discountAmount,
           lineTotal: m.lineTotal,
           notes: l.notes || null,
         }
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x))
+    const discountTotal = roundINR(items.reduce((acc, it) => acc + Number(it.discountAmount || 0), 0))
     return {
       invoiceNumber: effectiveInvoiceNumber,
       saleDate,
       saleType,
       customerName: selectedCustomer?.name || "Walk-in / Cash Customer",
-      customerPhone: selectedCustomer?.phone || null,
+      customerPhone: walkInPhone.trim() || selectedCustomer?.phone || null,
       paymentMethod,
       amountPaid: Number(amountPaid || 0),
+      discountTotal,
       notes: notes.trim() || undefined,
       items,
     }
   }, [
     lines,
     customerId,
+    walkInPhone,
     bundle?.customers,
     effectiveInvoiceNumber,
     saleDate,
@@ -1220,6 +1258,9 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
       .filter((x) => x.rem > 0)
       .sort((a, b) => a.date.localeCompare(b.date))[0]
     setPaySaleId(oldestUnpaid?.id || "")
+    if (oldestUnpaid) {
+      setShowPaymentMoreOptions(true)
+    }
     const prefillDue = oldestUnpaid
       ? oldestUnpaid.rem
       : Math.max(
@@ -1278,6 +1319,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
         product_id: l.productId,
         quantity: m.baseQuantity,
         selling_price: m.safeRate,
+        discount_amount: m.discountAmount,
         unit_cost: m.unitCost,
         notes: l.notes,
       }
@@ -1339,6 +1381,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
         sale_id: editingSale?.id || null,
         sale_type: saleType,
         customer_id: customerId || null,
+        customer_phone: walkInPhone.trim() || null,
         sale_date: saleDate,
         amount_paid: paidNum,
         payment_method: paymentMethod,
@@ -1672,45 +1715,21 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
   return (
     <PageContainer className="space-y-4 sm:space-y-5 overflow-x-hidden">
       <PageHeader
-        title={activeView === "CUSTOMERS" ? "Resell Dealers & Customers" : "Shop Sales"}
-        badge={activeView === "CUSTOMERS" ? "Wholesale Receivables & Ledger" : "Unified Retail & Wholesale"}
+        title={
+          activeView === "CUSTOMERS"
+            ? "Resell Dealers"
+            : isRetailCounterOnly
+              ? "Daily Retail Sales"
+              : "Shop Sales"
+        }
         description={
           activeView === "CUSTOMERS"
-            ? "Wholesale dealers we resell to & Shop customers — receivables, buyer payment records, and credit settlement."
-            : "Record multi-product Retail Counter and Wholesale Dealer sales sharing isolated Shop inventory."
+            ? "Buyers, balances, and payments."
+            : undefined
         }
         actions={
+          !isRetailCounterOnly ? (
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-100 p-0.5"
-              role="group"
-              aria-label="Sales section view"
-            >
-              <button
-                type="button"
-                aria-pressed={activeView !== "CUSTOMERS"}
-                onClick={() => setActiveView("ALL")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                  activeView !== "CUSTOMERS"
-                    ? "bg-[#2563EB] text-white shadow-2xs"
-                    : "text-[#52627A] hover:text-[#172B4D]"
-                }`}
-              >
-                New Sale
-              </button>
-              <button
-                type="button"
-                aria-pressed={activeView === "CUSTOMERS"}
-                onClick={() => setActiveView("CUSTOMERS")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                  activeView === "CUSTOMERS"
-                    ? "bg-[#172B4D] text-white shadow-2xs"
-                    : "text-[#52627A] hover:text-[#172B4D]"
-                }`}
-              >
-                Resell Dealers
-              </button>
-            </div>
             {activeView === "CUSTOMERS" && (
               <button
                 type="button"
@@ -1734,12 +1753,38 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
               <Download className="w-3.5 h-3.5" /> Export Sales CSV
             </button>
           </div>
+          ) : undefined
         }
       />
 
-      <ShopSubNav />
+      {!isRetailCounterOnly && <ShopSubNav />}
 
-      {activeView !== "CUSTOMERS" && salesSnapshots && (
+      {activeView !== "CUSTOMERS" && isRetailCounterOnly && (
+        <div className="grid grid-cols-2 gap-3">
+          <div className="bg-white border border-[#D9E0E8] rounded-2xl p-3 shadow-2xs">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#66758A]">
+              Today&apos;s Retail Bills
+            </div>
+            <div className="text-xl font-black text-[#172B4D] font-mono mt-0.5">
+              {(bundle?.sales || []).filter((s) => s.status === "COMPLETED" && s.sale_type === "RETAIL" && s.sale_date === getShopLocalDate()).length}
+            </div>
+          </div>
+          <div className="bg-white border border-blue-200 rounded-2xl p-3 shadow-2xs">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
+              Today&apos;s Counter Sales
+            </div>
+            <div className="text-xl font-black text-[#2563EB] font-mono mt-0.5">
+              {formatINR(
+                (bundle?.sales || [])
+                  .filter((s) => s.status === "COMPLETED" && s.sale_type === "RETAIL" && s.sale_date === getShopLocalDate())
+                  .reduce((acc, s) => acc + Number(s.total_amount || 0), 0)
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeView !== "CUSTOMERS" && !isRetailCounterOnly && salesSnapshots && (
         <ShopSalesSummaryStrip
           snapshots={salesSnapshots}
           saleTypeFilter={salesSnapshotFilter}
@@ -1805,8 +1850,40 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)] gap-5 items-start">
         <div className={mobileInvoiceTab === "BUILD" ? "block min-w-0 space-y-3" : "hidden md:block min-w-0 space-y-3"}>
           <SectionCard
-            title={editingSale ? "Edit Sales Invoice" : "New Sales Invoice"}
-            description="Weight (g / Kg) ⇄ Money (₹) counter billing using isolated Shop stock"
+            headerClassName="py-3 px-4 sm:px-5"
+            contentClassName="p-4 sm:p-4"
+            title={
+              <span className="inline-flex items-center gap-2 flex-wrap">
+                <span>{editingSale ? "Edit Sales Invoice" : "New Sales Invoice"}</span>
+                {editingInvoiceNo ? (
+                  <input
+                    id="shop-invoice-no"
+                    aria-label="Invoice #"
+                    type="text"
+                    value={effectiveInvoiceNumber}
+                    autoFocus
+                    onBlur={() => setEditingInvoiceNo(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === "Escape") setEditingInvoiceNo(false)
+                    }}
+                    onChange={(e) => {
+                      setInvoiceNumber(e.target.value)
+                      setInvoiceNumberTouched(true)
+                    }}
+                    className="w-40 px-2 py-0.5 text-xs font-mono font-semibold border border-blue-300 rounded-lg bg-white"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingInvoiceNo(true)}
+                    title="Click to edit invoice number"
+                    className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-[11px] font-mono font-semibold text-[#52627A] hover:text-[#2563EB] cursor-pointer"
+                  >
+                    #{effectiveInvoiceNumber}
+                  </button>
+                )}
+              </span>
+            }
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1825,7 +1902,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
               </div>
             }
           >
-          <form onSubmit={(e) => handleSubmitSale(e, false)} className="space-y-4">
+          <form onSubmit={(e) => handleSubmitSale(e, false)} className="space-y-3">
             {/* Bold 2-Card Color-Coded Retail vs Wholesale Mode Switcher */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="group" aria-label="Invoice Sale Mode">
               <button
@@ -1857,6 +1934,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                 </p>
               </button>
 
+              {!isRetailCounterOnly && (
               <button
                 type="button"
                 aria-pressed={saleType === "WHOLESALE"}
@@ -1885,6 +1963,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                   Resell dealers • Wholesale prices • Bulk &amp; credit
                 </p>
               </button>
+              )}
             </div>
 
             {bundle.products.length === 0 && (
@@ -1898,25 +1977,8 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
               </div>
             )}
 
-            {/* Compact 3 / 3 / 6 Header: Invoice #, Date, Customer / Resell Dealer */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-3">
-                <label htmlFor="shop-invoice-no" className="block text-xs font-semibold text-[#172B4D] mb-1">
-                  Invoice #
-                </label>
-                <input
-                  id="shop-invoice-no"
-                  type="text"
-                  value={effectiveInvoiceNumber}
-                  onChange={(e) => {
-                    setInvoiceNumber(e.target.value)
-                    setInvoiceNumberTouched(true)
-                  }}
-                  placeholder="INV-..."
-                  className="w-full px-3 py-2 text-xs font-mono font-semibold border border-[#D9E0E8] rounded-xl bg-white"
-                />
-              </div>
-
+            {/* Compact Header: Date, Customer / Resell Dealer, WhatsApp / Phone */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
               <div className="sm:col-span-3">
                 <label htmlFor="shop-sale-date" className="block text-xs font-semibold text-[#172B4D] mb-1">
                   Date
@@ -1931,7 +1993,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                 />
               </div>
 
-              <div className="sm:col-span-6">
+              <div className="sm:col-span-5">
                 <div className="flex items-center justify-between gap-2 mb-1 whitespace-nowrap">
                   <label htmlFor="shop-sale-customer" className="text-xs font-semibold text-[#172B4D]">
                     {saleType === "WHOLESALE" ? "Resell Dealer / Buyer" : "Customer / Buyer"}
@@ -1964,10 +2026,17 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                   searchPlaceholder="Search name or phone..."
                   options={saleCustomerDropdownOptions}
                   value={customerId}
-                  onValueChange={(nextId) => setCustomerId(nextId)}
+                  onValueChange={(nextId) => {
+                    setCustomerId(nextId)
+                    const found = bundle.customers.find((c) => c.id === nextId)
+                    setWalkInPhone(found?.phone || "")
+                  }}
                   clearable
                   clearValue=""
-                  onClear={() => setCustomerId("")}
+                  onClear={() => {
+                    setCustomerId("")
+                    setWalkInPhone("")
+                  }}
                   footerAction={{
                     label: saleType === "WHOLESALE" ? "+ Add Resell Dealer" : "+ Add Customer",
                     icon: <UserPlus className="w-3.5 h-3.5" />,
@@ -1983,22 +2052,24 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                   }}
                 />
               </div>
+
+              <div className="sm:col-span-4">
+                <label htmlFor="shop-sale-phone" className="block text-xs font-semibold text-[#172B4D] mb-1">
+                  WhatsApp / Phone (Optional)
+                </label>
+                <input
+                  id="shop-sale-phone"
+                  type="tel"
+                  inputMode="numeric"
+                  placeholder="e.g. 9876543210"
+                  value={walkInPhone}
+                  onChange={(e) => setWalkInPhone(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono border border-[#D9E0E8] rounded-xl bg-white"
+                />
+              </div>
             </div>
 
             {customerFormCard}
-
-            {/* Active Mode Banner */}
-            <div
-              className={`px-3 py-2 rounded-xl border text-[11px] font-semibold ${
-                saleType === "WHOLESALE"
-                  ? "bg-indigo-50/85 border-indigo-200/90 text-indigo-900"
-                  : "bg-blue-50/80 border-blue-200/80 text-blue-900"
-              }`}
-            >
-              {saleType === "WHOLESALE"
-                ? "Wholesale Dealer Mode: Wholesale rates & bulk Kg billing active — balance remaining adds cleanly to Dealer Due."
-                : "Fast Counter Mode: Type Weight (g / Kg) OR Type Money (₹) — the other calculates automatically!"}
-            </div>
 
             {/* Fast Counter Multi-Item Rows */}
             <div className="space-y-2.5">
@@ -2267,13 +2338,6 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                             </span>
                           )}
                         </div>
-                        {m.isWeight && m.qtyInKg !== null && m.qtyInKg > 0 && (
-                          <div className="mt-1 text-[10px] font-mono tabular-nums text-[#52627A]">
-                            {line.weightUnit === "Kg" && m.qtyInGrams !== null
-                              ? `= ${formatScaleGramsDisplay(m.qtyInGrams)} g`
-                              : `= ${formatQuantityDisplay(m.qtyInKg)} Kg`}
-                          </div>
-                        )}
                       </div>
 
                       {/* Two-Way Swap Symbol */}
@@ -2305,27 +2369,83 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                             line.entryMode === "amount" ? "border-blue-400 ring-1 ring-blue-200" : "border-[#D9E0E8]"
                           }`}
                         />
+                        <div className="mt-1.5 flex items-center justify-between gap-1.5 flex-wrap">
+                          <div className="flex items-center gap-1">
+                            <label htmlFor={`sale-disc-${line.key}`} className="text-[10px] font-semibold text-amber-700">
+                              Discount (₹)
+                            </label>
+                            <input
+                              id={`sale-disc-${line.key}`}
+                              type="text"
+                              inputMode="decimal"
+                              aria-label={`Discount (₹) line ${idx + 1}`}
+                              value={line.discountAmount}
+                              onChange={(e) => {
+                                const cleaned = sanitizeDecimalInput(e.target.value, 2)
+                                setLines((prev) =>
+                                  prev.map((l) => (l.key === line.key ? { ...l, discountAmount: cleaned } : l))
+                                )
+                              }}
+                              className="w-16 px-1.5 py-0.5 text-right text-[11px] font-mono border border-amber-200 rounded bg-amber-50/40 text-amber-900"
+                            />
+                            {[0, 4, 10].map((dVal) => (
+                              <button
+                                key={dVal}
+                                type="button"
+                                onClick={() =>
+                                  setLines((prev) =>
+                                    prev.map((l) =>
+                                      l.key === line.key ? { ...l, discountAmount: String(dVal) } : l
+                                    )
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-amber-100 text-[10px] font-mono font-semibold text-[#52627A] hover:text-amber-800 cursor-pointer"
+                              >
+                                ₹{dVal}
+                              </button>
+                            ))}
+                          </div>
+                          {m.discountAmount > 0 && (
+                            <span className="text-[10px] font-mono font-bold text-emerald-700">
+                              {`Net: ${formatINR(m.lineTotal)}`}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Optional Line Notes */}
-                      <div>
-                        <label htmlFor={`sale-note-${line.key}`} className="block text-[11px] font-semibold text-[#52627A] mb-1">
-                          Line Note
-                        </label>
-                        <input
-                          id={`sale-note-${line.key}`}
-                          type="text"
-                          aria-label={`Notes line ${idx + 1}`}
-                          placeholder="Optional note"
-                          value={line.notes}
-                          onFocus={() => setActiveLineKey(line.key)}
-                          onChange={(e) =>
-                            setLines((prev) =>
-                              prev.map((l) => (l.key === line.key ? { ...l, notes: e.target.value } : l))
-                            )
-                          }
-                          className="w-full min-h-[44px] xl:min-h-0 px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white"
-                        />
+                      {/* Optional Line Notes (collapsed behind + Note toggle) */}
+                      <div className="flex flex-col justify-end">
+                        {expandedLineNotes[line.key] || line.notes ? (
+                          <>
+                            <label htmlFor={`sale-note-${line.key}`} className="block text-[11px] font-semibold text-[#52627A] mb-1">
+                              Line Note
+                            </label>
+                            <input
+                              id={`sale-note-${line.key}`}
+                              type="text"
+                              aria-label={`Notes line ${idx + 1}`}
+                              placeholder="Optional note"
+                              value={line.notes}
+                              onFocus={() => setActiveLineKey(line.key)}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((l) => (l.key === line.key ? { ...l, notes: e.target.value } : l))
+                                )
+                              }
+                              className="w-full min-h-[44px] xl:min-h-0 px-2.5 py-1.5 text-xs border border-[#D9E0E8] rounded-lg bg-white"
+                            />
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedLineNotes((prev) => ({ ...prev, [line.key]: true }))
+                            }
+                            className="self-start text-[11px] font-semibold text-[#52627A] hover:text-[#2563EB] py-1.5 cursor-pointer"
+                          >
+                            + Note
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -2415,7 +2535,7 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
 
             {/* Payment Footer & Actions */}
             <div className="pt-3 border-t border-[#D9E0E8] space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label htmlFor="sale-paid" className="text-xs font-semibold text-[#172B4D]">
@@ -2480,7 +2600,9 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                     minMenuWidth={180}
                   />
                 </div>
+              </div>
 
+              {showOrderNote || notes ? (
                 <div>
                   <label htmlFor="sale-notes" className="block text-xs font-semibold text-[#172B4D] mb-1">
                     Order Notes
@@ -2494,7 +2616,15 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                     className="w-full px-3 py-2 text-xs border border-[#D9E0E8] rounded-xl bg-white"
                   />
                 </div>
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowOrderNote(true)}
+                  className="text-[11px] font-semibold text-[#52627A] hover:text-[#2563EB] cursor-pointer"
+                >
+                  + Add order note
+                </button>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-[#D9E0E8]">
                 <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -2742,7 +2872,6 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                       <thead className="hidden md:table-header-group bg-slate-50 text-[#66758A] font-semibold">
                         <tr>
                           <th className="text-left px-3 py-2">Customer</th>
-                          <th className="text-right px-3 py-2">Opening</th>
                           <th className="text-right px-3 py-2">Billed</th>
                           <th className="text-right px-3 py-2">Paid Total</th>
                           <th className="text-right px-3 py-2">Outstanding</th>
@@ -2779,10 +2908,11 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                                   )}
                                 </div>
                                 {c.phone && <div className="text-[10px] font-normal text-[#66758A] mt-0.5">{c.phone}</div>}
-                              </td>
-                              <td className="flex items-center justify-between md:table-cell py-0.5 md:px-3 md:py-2 md:text-right font-mono">
-                                <span className="md:hidden text-[10px] font-sans font-semibold uppercase text-[#66758A]">Opening</span>
-                                <span>{formatINR(c.openingBalance)}</span>
+                                {c.openingBalance !== 0 && (
+                                  <div className="text-[10px] font-normal text-[#66758A] mt-0.5 font-mono">
+                                    Opening: {formatINR(c.openingBalance)}
+                                  </div>
+                                )}
                               </td>
                               <td className="flex items-center justify-between md:table-cell py-0.5 md:px-3 md:py-2 md:text-right font-mono">
                                 <span className="md:hidden text-[10px] font-sans font-semibold uppercase text-[#66758A]">Billed</span>
@@ -3070,29 +3200,6 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                     }}
                   />
                 </div>
-                <div>
-                  <label htmlFor="rc-sale" className="block font-semibold mb-1">Apply to Sale (Optional)</label>
-                  <AppDropdown<string>
-                    id="rc-sale"
-                    variant="simple"
-                    ariaLabel="Apply to Sale (Optional)"
-                    placeholder="General Account Settlement"
-                    options={applyToSaleDropdownOptions}
-                    value={paySaleId}
-                    onValueChange={(val) => {
-                      setPaySaleId(val)
-                      setPayAmount("")
-                      setPayError(null)
-                    }}
-                    clearable
-                    clearValue=""
-                    onClear={() => {
-                      setPaySaleId("")
-                      setPayAmount("")
-                      setPayError(null)
-                    }}
-                  />
-                </div>
                 <ShopPaymentAmountField
                   inputId="rc-amt"
                   inputRef={payAmountInputRef}
@@ -3121,11 +3228,46 @@ export default function ShopSalesPage({ initialView }: { initialView?: ShopSales
                     />
                   </div>
                 </div>
-                <div>
-                  <label htmlFor="rc-notes" className="block font-semibold mb-1">Notes</label>
-                  <input id="rc-notes" type="text" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} className="w-full px-2.5 py-1.5 border border-[#D9E0E8] rounded-lg" />
-                  <ShopQuickNoteChips activeNote={payNotes} onSelectNote={setPayNotes} />
-                </div>
+                {showPaymentMoreOptions || paySaleId || payNotes ? (
+                  <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                    <div>
+                      <label htmlFor="rc-sale" className="block font-semibold mb-1">Apply to Sale (Optional)</label>
+                      <AppDropdown<string>
+                        id="rc-sale"
+                        variant="simple"
+                        ariaLabel="Apply to Sale (Optional)"
+                        placeholder="General Account Settlement"
+                        options={applyToSaleDropdownOptions}
+                        value={paySaleId}
+                        onValueChange={(val) => {
+                          setPaySaleId(val)
+                          setPayAmount("")
+                          setPayError(null)
+                        }}
+                        clearable
+                        clearValue=""
+                        onClear={() => {
+                          setPaySaleId("")
+                          setPayAmount("")
+                          setPayError(null)
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="rc-notes" className="block font-semibold mb-1">Notes</label>
+                      <input id="rc-notes" type="text" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} className="w-full px-2.5 py-1.5 border border-[#D9E0E8] rounded-lg" />
+                      <ShopQuickNoteChips activeNote={payNotes} onSelectNote={setPayNotes} />
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowPaymentMoreOptions(true)}
+                    className="text-[11px] font-semibold text-[#52627A] hover:text-[#2563EB] cursor-pointer"
+                  >
+                    + More options (link bill / note)
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={paySaving}

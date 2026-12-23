@@ -11,6 +11,7 @@ export const BUSINESS_MODULES: ModuleKey[] = [
   "inventory",
   "wholesale_sales",
   "shop_management",
+  "shop_sales_counter",
   "deliveries",
   "reports",
 ]
@@ -81,8 +82,14 @@ export function useModuleAccess() {
     return PERSONAL_MODULES.some((key) => hasModule(key))
   }, [user, isAdmin, hasModule])
 
+  const isRetailCounterOnly = useMemo(() => {
+    if (!user || isAdmin) return false
+    return hasModule("shop_sales_counter") && !hasModule("shop_management")
+  }, [user, isAdmin, hasModule])
+
   const getDefaultRoute = useCallback((): string => {
     if (isAdmin) return "/"
+    if (isRetailCounterOnly) return "/shop/sales"
     if (hasModule("personal_ledger")) return "/local-customers"
     if (hasModule("zakat_tracker")) return "/zakat"
     if (hasModule("products")) return "/products"
@@ -94,7 +101,7 @@ export function useModuleAccess() {
     if (hasModule("reports")) return "/reports"
     if (hasModule("ai_assistant")) return "/assistant"
     return "/no-access"
-  }, [isAdmin, hasModule])
+  }, [isAdmin, hasModule, isRetailCounterOnly])
 
   return {
     user,
@@ -109,6 +116,7 @@ export function useModuleAccess() {
     hasAnyModule,
     hasBusinessModules,
     hasPersonalModules,
+    isRetailCounterOnly,
     getDefaultRoute,
   }
 }

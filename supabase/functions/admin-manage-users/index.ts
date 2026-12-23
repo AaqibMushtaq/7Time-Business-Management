@@ -159,6 +159,12 @@ Deno.serve(async (req: Request) => {
           .select("id, name, workspace_type, owner_id");
         if (wsErr) return createErrorResponse(`Failed to fetch workspaces: ${wsErr.message}`, 500);
 
+        // Fetch workspace memberships so assigned BUSINESS workspaces appear with their roles
+        const { data: memberships } = await adminClient
+          .from("workspace_members")
+          .select("workspace_id, user_id, role, is_active")
+          .eq("is_active", true);
+
         // Build typed lookup maps for resilient mapping
         const profileMap = new Map<string, ProfileRecord>();
         if (profiles && Array.isArray(profiles)) {
@@ -178,11 +184,33 @@ Deno.serve(async (req: Request) => {
         const workspaceList: WorkspaceRecord[] = Array.isArray(workspaces)
           ? (workspaces as WorkspaceRecord[])
           : [];
+        const workspaceById = new Map<string, WorkspaceRecord>();
+        for (const w of workspaceList) workspaceById.set(w.id, w);
+
+        const membershipMap = new Map<string, Array<{ workspace_id: string; role: string }>>();
+        if (Array.isArray(memberships)) {
+          for (const m of memberships as Array<{ workspace_id: string; user_id: string; role: string }>) {
+            if (!membershipMap.has(m.user_id)) membershipMap.set(m.user_id, []);
+            membershipMap.get(m.user_id)!.push({ workspace_id: m.workspace_id, role: m.role });
+          }
+        }
 
         const enrichedUsers = (authUsers || []).map((u) => {
           const prof = profileMap.get(u.id);
           const userEnts = entMap.get(u.id) || [];
-          const userWorkspaces = workspaceList.filter((w) => w.owner_id === u.id);
+          const wsMap = new Map<string, WorkspaceRecord & { role: string }>();
+
+          for (const w of workspaceList) {
+            if (w.owner_id === u.id) {
+              wsMap.set(w.id, { ...w, role: "OWNER" });
+            }
+          }
+          for (const m of membershipMap.get(u.id) || []) {
+            const w = workspaceById.get(m.workspace_id);
+            if (w) {
+              wsMap.set(w.id, { ...w, role: m.role || (w.owner_id === u.id ? "OWNER" : "MEMBER") });
+            }
+          }
 
           return {
             id: u.id,
@@ -194,7 +222,7 @@ Deno.serve(async (req: Request) => {
             created_at: u.created_at,
             last_sign_in_at: u.last_sign_in_at,
             entitlements: userEnts,
-            workspaces: userWorkspaces,
+            workspaces: Array.from(wsMap.values()),
           };
         });
 
@@ -364,7 +392,169 @@ Deno.serve(async (req: Request) => {
           return createErrorResponse(`Failed to update entitlement: ${toggleErr.message}`, 500);
         }
 
+        // Auto-wire active MEMBER access to Admin's BUSINESS workspace when enabling Retail Counter
+        if (module_id === "shop_sales_counter" && is_enabled) {
+          const { data: bizWs } = await adminClient
+            .from("workspaces")
+            .select("id")
+            .eq("workspace_type", "BUSINESS")
+            .eq("is_active", true)
+            .limit(1)
+            .maybeSingle();
+
+          if (bizWs?.id) {
+            await adminClient.from("workspace_members").upsert(
+              {
+                workspace_id: bizWs.id,
+                user_id,
+                role: "MEMBER",
+                is_active: true,
+              },
+              { onConflict: "workspace_id,user_id" }
+            );
+          }
+        }
+
         return createJsonResponse({ success: true, user_id, module_id, is_enabled });
+      }
+
+      // ----------------------------------------------------------------------
+      // ACTION: assign_workspace
+      // ----------------------------------------------------------------------
+      case "assign_workspace": {
+        const { user_id, workspace_id, role } = body;
+        const allowedRoles = ["ADMIN", "MEMBER", "VIEWER"];
+        const safeRole = typeof role === "string" ? role.toUpperCase() : "MEMBER";
+        if (!user_id || !workspace_id) {
+          return createErrorResponse("user_id and workspace_id are required.", 400);
+        }
+        if (!allowedRoles.includes(safeRole)) {
+          return createErrorResponse("role must be ADMIN, MEMBER, or VIEWER.", 400);
+        }
+
+        const { error: mErr } = await adminClient.from("workspace_members").upsert(
+          {
+            workspace_id,
+            user_id,
+            role: safeRole,
+            is_active: true,
+          },
+          { onConflict: "workspace_id,user_id" }
+        );
+        if (mErr) {
+          return createErrorResponse(`Failed to assign workspace: ${mErr.message}`, 500);
+        }
+        return createJsonResponse({ success: true, user_id, workspace_id, role: safeRole });
+      }
+
+      // ----------------------------------------------------------------------
+      // ACTION: remove_workspace
+      // ----------------------------------------------------------------------
+      case "remove_workspace": {
+        const { user_id, workspace_id } = body;
+        if (!user_id || !workspace_id) {
+          return createErrorResponse("user_id and workspace_id are required.", 400);
+        }
+
+        const { data: wsRow } = await adminClient
+          .from("workspaces")
+          .select("owner_id")
+          .eq("id", workspace_id)
+          .maybeSingle();
+
+        if (wsRow?.owner_id === user_id) {
+          return createErrorResponse("Cannot remove a workspace owner from their own workspace.", 400);
+        }
+
+        const { error: rmErr } = await adminClient
+          .from("workspace_members")
+          .update({ is_active: false })
+          .eq("workspace_id", workspace_id)
+          .eq("user_id", user_id);
+
+        if (rmErr) {
+          return createErrorResponse(`Failed to remove workspace access: ${rmErr.message}`, 500);
+        }
+        return createJsonResponse({ success: true, user_id, workspace_id });
+      }
+
+      // ----------------------------------------------------------------------
+      // ACTION: set_access_preset
+      // ----------------------------------------------------------------------
+      case "set_access_preset": {
+        const { user_id, preset, business_workspace_id } = body;
+        if (!user_id || (preset !== "SALES_COUNTER" && preset !== "STANDARD")) {
+          return createErrorResponse("Valid user_id and preset (SALES_COUNTER or STANDARD) are required.", 400);
+        }
+
+        const { data: targetProf } = await adminClient
+          .from("profiles")
+          .select("system_role")
+          .eq("id", user_id)
+          .maybeSingle();
+        if (targetProf?.system_role === "SUPER_ADMIN") {
+          return createErrorResponse("Super Administrator access role cannot be downgraded.", 400);
+        }
+
+        if (preset === "SALES_COUNTER") {
+          const { data: catalogModules } = await adminClient.from("module_catalog").select("id");
+          const rows = (catalogModules || []).map((m: any) => ({
+            user_id,
+            module_id: m.id,
+            is_enabled: m.id === "shop_sales_counter",
+            granted_by: callerUser.id,
+            granted_at: new Date().toISOString(),
+          }));
+          if (rows.length > 0) {
+            const { error: entErr } = await adminClient
+              .from("user_module_entitlements")
+              .upsert(rows, { onConflict: "user_id,module_id" });
+            if (entErr) {
+              return createErrorResponse(`Failed to apply Sales Counter preset: ${entErr.message}`, 500);
+            }
+          }
+
+          let targetBizId = business_workspace_id;
+          if (!targetBizId) {
+            const { data: bizWs } = await adminClient
+              .from("workspaces")
+              .select("id")
+              .eq("workspace_type", "BUSINESS")
+              .eq("is_active", true)
+              .limit(1)
+              .maybeSingle();
+            targetBizId = bizWs?.id;
+          }
+          if (targetBizId) {
+            const { error: wmErr } = await adminClient.from("workspace_members").upsert(
+              {
+                workspace_id: targetBizId,
+                user_id,
+                role: "MEMBER",
+                is_active: true,
+              },
+              { onConflict: "workspace_id,user_id" }
+            );
+            if (wmErr) {
+              return createErrorResponse(`Failed to link BUSINESS workspace: ${wmErr.message}`, 500);
+            }
+          }
+        } else {
+          await adminClient
+            .from("user_module_entitlements")
+            .upsert(
+              {
+                user_id,
+                module_id: "shop_sales_counter",
+                is_enabled: false,
+                granted_by: callerUser.id,
+                granted_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id,module_id" }
+            );
+        }
+
+        return createJsonResponse({ success: true, user_id, preset });
       }
 
       // ----------------------------------------------------------------------

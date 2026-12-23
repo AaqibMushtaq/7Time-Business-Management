@@ -838,6 +838,7 @@ export interface SaveShopSaleInput {
   sale_id?: string | null
   sale_type: ShopSaleType
   customer_id?: string | null
+  customer_phone?: string | null
   sale_date: string
   amount_paid?: number
   payment_method?: string
@@ -847,6 +848,7 @@ export interface SaveShopSaleInput {
     product_id: string
     quantity: number
     selling_price: number
+    discount_amount?: number
     unit_cost?: number
     notes?: string
   }>
@@ -871,10 +873,14 @@ export async function saveShopSale(input: SaveShopSaleInput): Promise<string> {
       product_id: it.product_id,
       quantity: roundQty6(Number(it.quantity)),
       selling_price: roundINR(Number(it.selling_price)),
+      ...(it.discount_amount && Number(it.discount_amount) > 0
+        ? { discount_amount: roundINR(Number(it.discount_amount)) }
+        : { discount_amount: 0 }),
       ...(it.unit_cost !== undefined ? { unit_cost: roundINR(Number(it.unit_cost)) } : {}),
       notes: it.notes?.trim() || null,
     })),
-    ...(idempotencyKey ? { p_idempotency_key: idempotencyKey } : {}),
+    p_idempotency_key: idempotencyKey || undefined,
+    p_customer_phone: input.customer_phone?.trim() || null,
   })
 
   if (error) throw formatShopSupabaseError(error)

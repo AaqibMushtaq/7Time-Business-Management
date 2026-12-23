@@ -1,5 +1,5 @@
 import { useId, useState } from "react"
-import { Check, Printer, Share2, X } from "lucide-react"
+import { Check, MessageCircle, Printer, Share2, X } from "lucide-react"
 import {
   buildShopInvoiceShareText,
   formatCustomerInvoiceQuantity,
@@ -10,6 +10,7 @@ import {
   sumINR,
 } from "@/lib/shopAccounting"
 import { triggerShopInvoicePrint } from "@/lib/utils"
+import { openWhatsAppInvoiceShare, normalizeIndianPhoneForWhatsApp } from "@/utils/whatsappShare"
 import type { ShopSaleType } from "@/types/shop"
 
 export interface ShopInvoicePreviewItem {
@@ -18,6 +19,7 @@ export interface ShopInvoicePreviewItem {
   baseQuantity: number
   catalogUnit: string
   sellingRate: number
+  discountAmount?: number
   lineTotal: number
   notes?: string | null
 }
@@ -30,6 +32,7 @@ export interface ShopInvoicePreviewModel {
   customerPhone?: string | null
   paymentMethod: string
   amountPaid: number
+  discountTotal?: number
   notes?: string
   isCancelled?: boolean
   items: ShopInvoicePreviewItem[]
@@ -51,15 +54,64 @@ export function ShopSalesInvoicePreview({
   const generatedId = useId()
   const resolvedPrintId = printTargetId || `shop-invoice-sheet-${generatedId}`
   const [shareStatus, setShareStatus] = useState<string | null>(null)
+  const [waPromptOpen, setWaPromptOpen] = useState(false)
+  const [waPromptPhone, setWaPromptPhone] = useState(invoice.customerPhone || "")
+  const [waPromptError, setWaPromptError] = useState<string | null>(null)
+  const [prevWaSyncKey, setPrevWaSyncKey] = useState(`${invoice.invoiceNumber}|${invoice.customerPhone || ""}`)
+  const isSavedReceipt = /saved/i.test(title)
 
-  const subtotal = sumINR(invoice.items.map((it) => it.lineTotal))
-  const grandTotal = subtotal
+  const currentWaSyncKey = `${invoice.invoiceNumber}|${invoice.customerPhone || ""}`
+  if (currentWaSyncKey !== prevWaSyncKey) {
+    setPrevWaSyncKey(currentWaSyncKey)
+    setWaPromptPhone(invoice.customerPhone || "")
+    setWaPromptError(null)
+  }
+
+  const netTotal = sumINR(invoice.items.map((it) => it.lineTotal))
+  const itemDiscountSum = sumINR(invoice.items.map((it) => Math.max(0, roundINR(Number(it.discountAmount || 0)))))
+  const discountTotal =
+    invoice.discountTotal !== undefined
+      ? Math.max(0, roundINR(Number(invoice.discountTotal || 0)))
+      : itemDiscountSum
+  const subtotal = roundINR(netTotal + discountTotal)
+  const grandTotal = netTotal
   const paid = Math.min(grandTotal, Math.max(0, roundINR(invoice.amountPaid)))
   const balanceDue = Math.max(0, subtractINR(grandTotal, paid))
   const isPaidInFull = grandTotal > 0 && balanceDue === 0
 
   const handlePrint = () => {
     triggerShopInvoicePrint(resolvedPrintId)
+  }
+
+  const handleWhatsApp = () => {
+    setWaPromptPhone((prev) => prev || invoice.customerPhone || "")
+    setWaPromptError(null)
+    setWaPromptOpen((v) => !v)
+  }
+
+  const handleSendToPromptPhone = () => {
+    const normalized = normalizeIndianPhoneForWhatsApp(waPromptPhone)
+    if (!normalized) {
+      setWaPromptError("Enter a valid 10-digit WhatsApp number.")
+      return
+    }
+    openWhatsAppInvoiceShare({
+      ...invoice,
+      customerPhone: normalized,
+      discountTotal,
+    })
+    setWaPromptOpen(false)
+    setWaPromptError(null)
+  }
+
+  const handlePickContactInWhatsApp = () => {
+    openWhatsAppInvoiceShare({
+      ...invoice,
+      customerPhone: null,
+      discountTotal,
+    })
+    setWaPromptOpen(false)
+    setWaPromptError(null)
   }
 
   const handleShare = async () => {
@@ -95,16 +147,20 @@ export function ShopSalesInvoicePreview({
 
   return (
     <div
-      className="bg-white rounded-2xl border border-[#D9E0E8] shadow-2xs overflow-hidden"
+      className="bg-white rounded-2xl border border-[#D9E0E8] shadow-2xs overflow-y-auto max-h-[90dvh] min-w-0"
       aria-label="Live Customer Invoice Preview"
     >
       {/* Toolbar */}
       <div className="shop-no-print px-4 py-3 border-b border-[#D9E0E8] bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#172B4D]">{title}</h3>
-          <p className="text-[11px] text-[#66758A]">Updates live as you enter weights or amounts</p>
+          <p className="text-[11px] text-[#66758A]">
+            {isSavedReceipt
+              ? "Saved bill receipt • Ready to print or share"
+              : "Updates live as you enter weights or amounts"}
+          </p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={handlePrint}
@@ -113,6 +169,15 @@ export function ShopSalesInvoicePreview({
           >
             <Printer className="w-3.5 h-3.5" />
             Print / PDF
+          </button>
+          <button
+            type="button"
+            onClick={handleWhatsApp}
+            disabled={invoice.items.length === 0}
+            className="min-h-[40px] xl:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            WhatsApp
           </button>
           <button
             type="button"
@@ -135,6 +200,62 @@ export function ShopSalesInvoicePreview({
           )}
         </div>
       </div>
+
+      {waPromptOpen && (
+        <div
+          role="dialog"
+          aria-label="Customer WhatsApp Number"
+          className="shop-no-print px-4 py-3 bg-emerald-50/80 border-b border-emerald-200 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={`wa-prompt-${resolvedPrintId}`}
+              className="text-[11px] font-bold text-emerald-900"
+            >
+              Customer WhatsApp Number
+            </label>
+            <button
+              type="button"
+              onClick={() => setWaPromptOpen(false)}
+              aria-label="Close WhatsApp prompt"
+              className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id={`wa-prompt-${resolvedPrintId}`}
+              type="tel"
+              inputMode="numeric"
+              placeholder="e.g. 9876543210"
+              value={waPromptPhone}
+              onChange={(e) => {
+                setWaPromptPhone(e.target.value)
+                setWaPromptError(null)
+              }}
+              className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-emerald-300 rounded-lg bg-white"
+            />
+            <button
+              type="button"
+              onClick={handleSendToPromptPhone}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+            >
+              Send to This Number
+            </button>
+          </div>
+          {waPromptError && (
+            <p className="text-[10px] font-semibold text-rose-700">{waPromptError}</p>
+          )}
+          <button
+            type="button"
+            onClick={handlePickContactInWhatsApp}
+            className="text-[11px] font-semibold text-emerald-800 hover:underline cursor-pointer"
+          >
+            Pick Contact in WhatsApp
+          </button>
+        </div>
+      )}
 
       {shareStatus && (
         <div className="shop-no-print px-4 py-1.5 bg-emerald-50 border-b border-emerald-200 text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
@@ -183,13 +304,15 @@ export function ShopSalesInvoicePreview({
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#66758A] block">
               Bill To
             </span>
-            <span className="font-bold text-[#172B4D]">
+            <span className="font-bold text-[#172B4D] block">
               {invoice.customerName || "Walk-in / Cash Customer"}
             </span>
+            {invoice.customerPhone && (
+              <span className="text-[11px] font-mono text-[#52627A] block mt-0.5">
+                {`Phone: ${invoice.customerPhone}`}
+              </span>
+            )}
           </div>
-          {invoice.customerPhone && (
-            <span className="text-[11px] font-mono text-[#52627A]">{invoice.customerPhone}</span>
-          )}
         </div>
 
         {/* Itemized Table */}
@@ -211,10 +334,16 @@ export function ShopSalesInvoicePreview({
               <tbody className="divide-y divide-slate-100">
                 {invoice.items.map((item) => {
                   const unitLabel = normalizePurchaseUnitLabel(item.catalogUnit)
+                  const disc = Math.max(0, roundINR(Number(item.discountAmount || 0)))
                   return (
                     <tr key={item.id}>
                       <td className="px-2.5 py-2">
                         <div className="font-semibold text-[#172B4D]">{item.productName}</div>
+                        {disc > 0 && (
+                          <div className="text-[10px] font-semibold text-amber-700">
+                            Disc -{formatINR(disc)}
+                          </div>
+                        )}
                         {item.notes && (
                           <div className="text-[10px] text-[#66758A]">{item.notes}</div>
                         )}
@@ -242,6 +371,12 @@ export function ShopSalesInvoicePreview({
             <span>Subtotal</span>
             <span className="font-mono font-semibold text-[#172B4D]">{formatINR(subtotal)}</span>
           </div>
+          {discountTotal > 0 && (
+            <div className="flex justify-between text-[11px] text-amber-700 font-semibold">
+              <span>Discount</span>
+              <span className="font-mono">-{formatINR(discountTotal)}</span>
+            </div>
+          )}
           <div className="flex justify-between items-baseline text-sm font-black text-[#172B4D]">
             <span>Grand Total</span>
             <span className="font-mono text-base">{formatINR(grandTotal)}</span>

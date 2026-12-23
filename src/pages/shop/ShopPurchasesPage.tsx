@@ -299,6 +299,8 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
   const [payDate, setPayDate] = useState(() => getShopLocalDate())
   const [payMethod, setPayMethod] = useState("CASH")
   const [payNotes, setPayNotes] = useState("")
+  const [showSupplierPayMore, setShowSupplierPayMore] = useState(false)
+  const [showPurchaseNotes, setShowPurchaseNotes] = useState(false)
   const [payError, setPayError] = useState<string | null>(null)
   const [paySaving, setPaySaving] = useState(false)
   const [profilePaymentOpen, setProfilePaymentOpen] = useState(false)
@@ -611,6 +613,9 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
       .filter((x) => x.rem > 0)
       .sort((a, b) => a.date.localeCompare(b.date))[0]
     setPayPurchaseId(oldestUnpaid?.id || "")
+    if (oldestUnpaid) {
+      setShowSupplierPayMore(true)
+    }
     const prefillDue = oldestUnpaid
       ? oldestUnpaid.rem
       : Math.max(
@@ -1121,29 +1126,6 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
           </span>
         </div>
       )}
-      <div>
-        <label htmlFor="sp-pur" className="block font-semibold mb-1">Apply to Purchase (Optional)</label>
-        <AppDropdown<string>
-          id="sp-pur"
-          variant="simple"
-          ariaLabel="Apply to Purchase (Optional)"
-          placeholder="General Supplier Payment"
-          options={applyToPurchaseDropdownOptions}
-          value={payPurchaseId}
-          onValueChange={(val) => {
-            setPayPurchaseId(val)
-            setPayAmount("")
-            setPayError(null)
-          }}
-          clearable
-          clearValue=""
-          onClear={() => {
-            setPayPurchaseId("")
-            setPayAmount("")
-            setPayError(null)
-          }}
-        />
-      </div>
       <ShopPaymentAmountField
         inputId="sp-amt"
         inputRef={payAmountInputRef}
@@ -1173,9 +1155,45 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
         </div>
       </div>
       <div>
-        <label htmlFor="sp-notes" className="block font-semibold mb-1">Notes</label>
-        <input id="sp-notes" type="text" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} className="w-full px-2.5 py-1.5 border border-[#D9E0E8] rounded-lg" />
-        <ShopQuickNoteChips activeNote={payNotes} onSelectNote={setPayNotes} />
+        <button
+          type="button"
+          onClick={() => setShowSupplierPayMore((prev) => !prev)}
+          className="text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+        >
+          {showSupplierPayMore || payPurchaseId || payNotes ? "− Hide extra options" : "+ More options (link bill / note)"}
+        </button>
+        {(showSupplierPayMore || payPurchaseId || payNotes) && (
+          <div className="mt-2 space-y-2 pt-2 border-t border-slate-100">
+            <div>
+              <label htmlFor="sp-pur" className="block font-semibold mb-1">Apply to Purchase (Optional)</label>
+              <AppDropdown<string>
+                id="sp-pur"
+                variant="simple"
+                ariaLabel="Apply to Purchase (Optional)"
+                placeholder="General Supplier Payment"
+                options={applyToPurchaseDropdownOptions}
+                value={payPurchaseId}
+                onValueChange={(val) => {
+                  setPayPurchaseId(val)
+                  setPayAmount("")
+                  setPayError(null)
+                }}
+                clearable
+                clearValue=""
+                onClear={() => {
+                  setPayPurchaseId("")
+                  setPayAmount("")
+                  setPayError(null)
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="sp-notes" className="block font-semibold mb-1">Notes</label>
+              <input id="sp-notes" type="text" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} className="w-full px-2.5 py-1.5 border border-[#D9E0E8] rounded-lg" />
+              <ShopQuickNoteChips activeNote={payNotes} onSelectNote={setPayNotes} />
+            </div>
+          </div>
+        )}
       </div>
       <div className="flex items-center gap-2">
         {lockedDealerId && (
@@ -1280,11 +1298,10 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
     <PageContainer className="space-y-5">
       <PageHeader
         title={activeView === "DEALERS" ? "Buying Dealers" : "Buy & Add Stock"}
-        badge="Zero Double Entry"
         description={
           activeView === "DEALERS"
-            ? "Manage suppliers you buy from, inspect purchase history, and settle supplier payables cleanly."
-            : "Record purchases, add new products inline, calculate landed & selling prices, and update Shop inventory in one atomic step."
+            ? "Suppliers you buy from and pending balances."
+            : "Record supplier bills and update stock in one step."
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -1330,8 +1347,8 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
           {/* LEFT PANEL: 1. Purchase & Instant Stock Entry */}
           <div className="min-w-0">
             <SectionCard
-              title={editingPurchase ? "1. Edit Purchase & Instant Stock Entry" : "1. Purchase & Instant Stock Entry"}
-              description="Add multi-product supplier bills, configure Shop cost & selling rates, and credit isolated Shop stock in one save."
+              title={editingPurchase ? "1. Edit Purchase" : "1. Purchase & Stock Entry"}
+              description="Add items, buy rates, and update stock."
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold whitespace-nowrap">
@@ -2073,22 +2090,33 @@ export default function ShopPurchasesPage({ initialView }: { initialView?: ShopP
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                    <div className="sm:col-span-2">
-                      <label htmlFor="pur-notes" className="block text-xs font-semibold text-[#172B4D] mb-1">Header Notes</label>
-                      <input
-                        id="pur-notes"
-                        type="text"
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        placeholder="Optional invoice or delivery notes..."
-                        className="w-full px-3 py-2 text-xs border border-[#D9E0E8] rounded-xl bg-white"
-                      />
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-3 justify-between">
+                    <div className="flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowPurchaseNotes((prev) => !prev)}
+                        className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                      >
+                        {showPurchaseNotes || notes ? "− Hide purchase note" : "+ Add purchase note"}
+                      </button>
+                      {(showPurchaseNotes || notes) && (
+                        <div className="mt-1.5">
+                          <label htmlFor="pur-notes" className="sr-only">Header Notes</label>
+                          <input
+                            id="pur-notes"
+                            type="text"
+                            value={notes}
+                            onChange={(e) => setNotes(e.target.value)}
+                            placeholder="Optional invoice or delivery notes..."
+                            className="w-full px-3 py-2 text-xs border border-[#D9E0E8] rounded-xl bg-white"
+                          />
+                        </div>
+                      )}
                     </div>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer disabled:opacity-50 shadow-xs"
+                      className="sm:w-auto w-full shrink-0 py-2.5 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer disabled:opacity-50 shadow-xs"
                     >
                       {submitting ? "Saving..." : editingPurchase ? "Update Purchase & Stock" : "Save Purchase & Add Stock"}
                     </button>

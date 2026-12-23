@@ -123,9 +123,8 @@ export default function ShopDashboardPage() {
   return (
     <PageContainer className="space-y-5">
       <PageHeader
-        title="Shop Management"
-        badge="UNIFIED WORKFLOW"
-        description="Lightweight multi-product Shop purchases, unified retail/wholesale sales, isolated Shop stock, expenses & 70/30 partner summary."
+        title="Shop Overview"
+        description="Sales, stock, expenses, and partner summary."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -353,7 +352,7 @@ export default function ShopDashboardPage() {
         <MetricCard
           title="Current Inventory Value"
           value={formatINR(kpis.currentInventoryValue)}
-          subtitle="Isolated Shop cost valuation"
+          subtitle="At cost price"
           icon={Package}
           variant="cyan"
           onClick={() => navigate("/shop/inventory")}
@@ -475,7 +474,7 @@ export default function ShopDashboardPage() {
             ? "Daily sales count, revenue, cost, profit & balance due"
             : salesFeedMode === "BY_MONTH"
             ? "Month-by-month sales, gross profit, expenses & net profit"
-            : "Latest unified Retail and Wholesale transactions"
+            : "Latest Retail and Wholesale sales."
         }
         action={
           <div className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-100 p-0.5" role="tablist" aria-label="Overview sales view">

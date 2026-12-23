@@ -24,13 +24,22 @@ export function useShopWorkspaceBundle(options?: UseShopWorkspaceBundleOptions) 
   const isPersonalWorkspace = currentWorkspace?.workspace_type === "PERSONAL"
   const isSuperAdmin = profile?.system_role === "SUPER_ADMIN"
   const workspaceRole = currentWorkspace?.role
-  const hasShopModule = isSuperAdmin || entitlements?.shop_management !== false
+  const hasFullShopModule = isSuperAdmin || entitlements?.shop_management !== false
+  const hasCounterModule = Boolean(entitlements?.shop_sales_counter)
+  const hasShopModule = hasFullShopModule || hasCounterModule
+  const isRetailCounterOnly = !isSuperAdmin && !hasFullShopModule && hasCounterModule
   const callerEnabled = options?.enabled ?? true
   const canWriteShop =
     profile?.is_active !== false &&
     Boolean(workspaceId) &&
     !isPersonalWorkspace &&
-    hasShopModule &&
+    hasFullShopModule &&
+    (isSuperAdmin || !workspaceRole || workspaceRole !== "VIEWER")
+  const canWriteRetailCounter =
+    profile?.is_active !== false &&
+    Boolean(workspaceId) &&
+    !isPersonalWorkspace &&
+    (hasFullShopModule || hasCounterModule) &&
     (isSuperAdmin || !workspaceRole || workspaceRole !== "VIEWER")
 
   const invalidWorkspaceError = useMemo(() => {
@@ -87,6 +96,9 @@ export function useShopWorkspaceBundle(options?: UseShopWorkspaceBundleOptions) 
     errorCategory: errorDiagnostics?.category ?? null,
     canRetry,
     canWriteShop,
+    canWriteRetailCounter,
+    hasShopModule,
+    isRetailCounterOnly,
     workspaceId,
     workspaceName: currentWorkspace?.name || "Business Workspace",
     invalidateShop,

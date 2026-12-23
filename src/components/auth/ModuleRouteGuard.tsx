@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button"
 
 interface ModuleRouteGuardProps {
   module?: ModuleKey
+  anyOf?: ModuleKey[]
   adminOnly?: boolean
   children: React.ReactNode
 }
 
-export function ModuleRouteGuard({ module, adminOnly, children }: ModuleRouteGuardProps) {
+export function ModuleRouteGuard({ module, anyOf, adminOnly, children }: ModuleRouteGuardProps) {
   const { hasModule, hasAnyModule, loading, getDefaultRoute, profile, isAdmin, entitlementsError, refreshProfile } = useModuleAccess()
 
   if (loading) {
@@ -107,8 +108,10 @@ export function ModuleRouteGuard({ module, adminOnly, children }: ModuleRouteGua
     )
   }
 
-  // If user does not have access to this specific module
-  if (module && !hasModule(module)) {
+  // If user does not have access to this specific module (or anyOf set)
+  const deniedSingle = Boolean(module && !hasModule(module))
+  const deniedAnyOf = Boolean(anyOf && anyOf.length > 0 && !anyOf.some((m) => hasModule(m)))
+  if (deniedSingle || deniedAnyOf) {
     const fallbackRoute = getDefaultRoute()
     if (fallbackRoute && fallbackRoute !== "/no-access") {
       return <Navigate to={fallbackRoute} replace />

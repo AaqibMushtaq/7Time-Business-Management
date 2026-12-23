@@ -11,7 +11,8 @@ import { RealtimeSyncContext } from "./RealtimeSyncContext"
  */
 export function RealtimeSyncProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, currentWorkspace } = useAuth()
+  const activeWorkspaceId = currentWorkspace?.id || ""
   const [isConnected, setIsConnected] = useState(false)
   const [lastEventTime, setLastEventTime] = useState<Date | null>(null)
 
@@ -33,7 +34,7 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       keysToInvalidate.forEach(key => {
         queryClient.invalidateQueries({ queryKey: [key] })
       })
-    }, 450)
+    }, 250)
   }, [queryClient])
 
   const refetchAll = useCallback(() => {
@@ -54,6 +55,7 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
     queryClient.invalidateQueries({ queryKey: ["naeemPayments"] })
     queryClient.invalidateQueries({ queryKey: ["naeemMonthlyBalance"] })
     queryClient.invalidateQueries({ queryKey: ["products"] })
+    queryClient.invalidateQueries({ queryKey: ["shopWorkspace"] })
   }, [queryClient])
 
   const userId = user?.id
@@ -66,8 +68,34 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
     let isDisposed = false
     let hasDisconnected = false
     const pendingKeys = pendingKeysRef.current
-    const channelName = "realtime-7time-core-sync"
+    const channelName = activeWorkspaceId
+      ? `realtime-7time-core-sync-${activeWorkspaceId}`
+      : "realtime-7time-core-sync"
     const channel = supabase.channel(channelName)
+    const shopFilter = activeWorkspaceId ? `workspace_id=eq.${activeWorkspaceId}` : undefined
+
+    const handleShopChange = () => {
+      scheduleInvalidation(["shopWorkspace", "dashboardStats"])
+    }
+
+    const shopTables = [
+      "shop_sales",
+      "shop_sale_items",
+      "shop_inventory",
+      "shop_customers",
+      "shop_purchases",
+      "shop_records",
+      "shop_expenses",
+    ]
+    for (const tbl of shopTables) {
+      channel.on(
+        "postgres_changes",
+        shopFilter
+          ? { event: "*", schema: "public", table: tbl, filter: shopFilter }
+          : { event: "*", schema: "public", table: tbl },
+        handleShopChange
+      )
+    }
 
     // Table mappings to query invalidation keys
     channel
@@ -135,8 +163,25 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       }
     })
 
+    const handleVisibilityOrOnline = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      refetchAll()
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleVisibilityOrOnline)
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityOrOnline)
+    }
+
     return () => {
       isDisposed = true
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleVisibilityOrOnline)
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityOrOnline)
+      }
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
@@ -148,7 +193,7 @@ export function RealtimeSyncProvider({ children }: { children: React.ReactNode }
       }
       setIsConnected(false)
     }
-  }, [userId, scheduleInvalidation, refetchAll])
+  }, [userId, activeWorkspaceId, scheduleInvalidation, refetchAll])
 
   const value = useMemo(
     () => ({

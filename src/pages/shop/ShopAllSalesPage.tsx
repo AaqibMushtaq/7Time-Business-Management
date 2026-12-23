@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useContext, useEffect, useMemo, useRef, useState } from "react"
 import {
   Download,
   Eye,
@@ -24,6 +24,7 @@ import {
   LoadingState,
 } from "@/components/shared"
 import { useAuth } from "@/components/auth/useAuth"
+import { RealtimeSyncContext } from "@/components/realtime/RealtimeSyncContext"
 import { useDeleteShopSale, useShopWorkspaceBundle } from "@/hooks/useShopData"
 import {
   buildShopReportCSV,
@@ -102,6 +103,7 @@ interface EditSaleLine {
 
 export default function ShopAllSalesPage() {
   const { user, refreshProfile } = useAuth()
+  const { isConnected } = useContext(RealtimeSyncContext)
   const {
     data: bundle,
     workspaceId,
@@ -493,12 +495,19 @@ export default function ShopAllSalesPage() {
     let revenue = 0
     let cost = 0
     let balanceDue = 0
+    let discountTotal = 0
+    let discountedCount = 0
     let count = 0
     for (const s of filteredSales) {
       if (s.status !== "COMPLETED") continue
       count += 1
       const rev = Number(s.total_amount || 0)
       const c = Number(s.total_cost || 0)
+      const disc = Number(s.discount_total || 0)
+      if (disc > 0) {
+        discountTotal = roundINR(discountTotal + disc)
+        discountedCount += 1
+      }
       const laterPaid = customerReceivables?.linkedPaymentBySaleId.get(s.id) || 0
       const totalPaid = roundINR(Number(s.amount_paid || 0) + laterPaid)
       const due = Math.max(0, roundINR(rev - totalPaid))
@@ -508,7 +517,7 @@ export default function ShopAllSalesPage() {
     }
     const profit = roundINR(revenue - cost)
     const marginPercent = revenue > 0 ? roundINR((profit / revenue) * 100) : 0
-    return { count, revenue, cost, profit, balanceDue, marginPercent }
+    return { count, revenue, cost, profit, balanceDue, discountTotal, discountedCount, marginPercent }
   }, [filteredSales, customerReceivables])
 
   const salesCounts = useMemo(() => {
@@ -535,7 +544,8 @@ export default function ShopAllSalesPage() {
       saleDate: sale.sale_date,
       saleType: sale.sale_type,
       customerName: sale.customer?.name || cust?.name || "Walk-in / Cash Customer",
-      customerPhone: cust?.phone || null,
+      customerPhone: sale.customer_phone || sale.customer?.phone || cust?.phone || null,
+      discountTotal: Number(sale.discount_total || 0),
       paymentMethod: sale.payment_method,
       amountPaid: roundINR(Number(sale.amount_paid || 0) + laterPaid),
       notes: decoded.cleanNotes || undefined,
@@ -1064,6 +1074,20 @@ export default function ShopAllSalesPage() {
               <KeyRound className="w-3.5 h-3.5" />
               Change Password
             </button>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[11px] font-bold border ${
+                isConnected
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : "bg-amber-50 text-amber-700 border-amber-200"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isConnected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                }`}
+              />
+              {isConnected ? "Live Sync" : "Reconnecting..."}
+            </span>
             <button
               type="button"
               onClick={handleLockNow}
@@ -1137,30 +1161,16 @@ export default function ShopAllSalesPage() {
           </div>
         </div>
 
-        <div
-          className={`rounded-2xl border p-3 sm:p-3.5 shadow-2xs min-w-0 ${
-            filteredSalesTotals.balanceDue > 0
-              ? "border-amber-200 bg-gradient-to-br from-white to-amber-50/45"
-              : "border-emerald-200 bg-gradient-to-br from-white to-emerald-50/30"
-          }`}
-        >
+        <div className="rounded-2xl border border-amber-200 bg-gradient-to-br from-white to-amber-50/45 p-3 sm:p-3.5 shadow-2xs min-w-0">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#52627A] truncate">Balance Due</span>
-            <AlertCircle
-              className={`w-3.5 h-3.5 shrink-0 ${
-                filteredSalesTotals.balanceDue > 0 ? "text-amber-700" : "text-emerald-700"
-              }`}
-            />
+            <span className="text-[11px] font-bold text-amber-800 truncate">Discounts Given</span>
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
           </div>
-          <div
-            className={`text-lg sm:text-xl font-black font-mono tabular-nums truncate mt-1 ${
-              filteredSalesTotals.balanceDue > 0 ? "text-amber-700" : "text-emerald-700"
-            }`}
-          >
-            {formatINR(filteredSalesTotals.balanceDue)}
+          <div className="text-lg sm:text-xl font-black font-mono tabular-nums truncate mt-1 text-amber-700">
+            {formatINR(filteredSalesTotals.discountTotal)}
           </div>
-          <div className="text-[10px] sm:text-[11px] text-[#52627A] truncate mt-0.5">
-            {filteredSalesTotals.balanceDue > 0 ? "Pending from filtered bills" : "✓ All filtered bills paid"}
+          <div className="text-[10px] sm:text-[11px] text-[#52627A] truncate mt-0.5 tabular-nums">
+            {`${filteredSalesTotals.discountedCount} discounted • Due ${formatINR(filteredSalesTotals.balanceDue)}`}
           </div>
         </div>
       </div>
@@ -1271,7 +1281,7 @@ export default function ShopAllSalesPage() {
             ? `Filtered by Date: ${dateFilter} • ${filteredSalesTotals.count} sale(s) • Total ${formatINR(filteredSalesTotals.revenue)} • Profit ${formatINR(filteredSalesTotals.profit)}`
             : monthFilter
               ? `Filtered by Month: ${formatShopMonthLabel(monthFilter)} • ${filteredSalesTotals.count} sale(s) • Total ${formatINR(filteredSalesTotals.revenue)} • Profit ${formatINR(filteredSalesTotals.profit)}`
-              : "Multi-product sales with preserved cost & rate snapshots"
+              : "Sales history, costs, and profit"
         }
         action={
           <div className="inline-flex rounded-xl border border-[#D9E0E8] bg-slate-100 p-0.5" role="tablist" aria-label="Sales grouping">
@@ -1325,8 +1335,9 @@ export default function ShopAllSalesPage() {
               <thead className="hidden md:table-header-group bg-slate-50 text-[#66758A] font-semibold">
                 <tr>
                   <th className="text-left px-1.5 xl:px-2 py-2 whitespace-nowrap">Date / Type</th>
-                  <th className="text-left px-1.5 xl:px-2 py-2 whitespace-nowrap">Customer</th>
+                  <th className="text-left px-1.5 xl:px-2 py-2 whitespace-nowrap">Customer &amp; Source</th>
                   <th className="text-left px-1.5 xl:px-2 py-2">Products</th>
+                  <th className="text-right px-1.5 xl:px-2 py-2 whitespace-nowrap">Discount</th>
                   <th className="text-right px-1.5 xl:px-2 py-2 whitespace-nowrap">Revenue</th>
                   <th className="text-right px-1.5 xl:px-2 py-2 whitespace-nowrap">Cost</th>
                   <th className="text-right px-1.5 xl:px-2 py-2 whitespace-nowrap">Profit</th>
@@ -1356,9 +1367,20 @@ export default function ShopAllSalesPage() {
                           <StatusBadge status={s.sale_type === "WHOLESALE" ? "info" : "neutral"} label={s.sale_type} />
                         </div>
                       </td>
-                      <td className="flex items-center justify-between md:table-cell py-1 md:px-1.5 xl:px-2 md:py-2 font-semibold md:font-normal md:max-w-[96px] md:truncate">
-                        <span className="md:hidden text-[10px] font-semibold uppercase text-[#66758A]">Customer</span>
-                        <span>{s.customer?.name || "Walk-in"}</span>
+                      <td className="flex items-center justify-between md:table-cell py-1 md:px-1.5 xl:px-2 md:py-2 font-semibold md:font-normal md:max-w-[120px]">
+                        <span className="md:hidden text-[10px] font-semibold uppercase text-[#66758A]">Customer &amp; Source</span>
+                        <div className="flex flex-col items-end md:items-start gap-0.5">
+                          <span className="truncate max-w-[115px]">{s.customer?.name || "Walk-in"}</span>
+                          <span
+                            className={`inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                              s.created_by && user?.id && s.created_by !== user.id
+                                ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            {s.created_by && user?.id && s.created_by !== user.id ? "Counter Staff" : "Admin"}
+                          </span>
+                        </div>
                       </td>
                       <td className="block md:table-cell py-1.5 md:px-1.5 xl:px-2 md:py-2 text-[#52627A] border-t border-slate-100 md:border-0 mt-1 md:mt-0 md:min-w-[140px] md:max-w-[180px]">
                         <span className="md:hidden block text-[10px] font-semibold uppercase text-[#66758A] mb-0.5">Items</span>
@@ -1370,6 +1392,14 @@ export default function ShopAllSalesPage() {
                             )
                             .join(", ")}
                         </span>
+                      </td>
+                      <td className="flex items-center justify-between md:table-cell py-1 md:px-1.5 xl:px-2 md:py-2 md:text-right font-mono tabular-nums whitespace-nowrap">
+                        <span className="md:hidden text-[10px] font-sans font-semibold uppercase text-[#66758A]">Discount</span>
+                        {Number(s.discount_total || 0) > 0 ? (
+                          <span className="font-semibold text-amber-700">{`-${formatINR(Number(s.discount_total || 0))}`}</span>
+                        ) : (
+                          <span className="text-slate-400">{formatINR(0)}</span>
+                        )}
                       </td>
                       <td className="flex items-center justify-between md:table-cell py-1 md:px-1.5 xl:px-2 md:py-2 md:text-right font-mono font-bold md:font-normal tabular-nums whitespace-nowrap">
                         <span className="md:hidden text-[10px] font-sans font-semibold uppercase text-[#66758A]">Revenue</span>

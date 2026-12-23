@@ -36,8 +36,15 @@ const TABS: ShopTabDef[] = [
     icon: ShoppingCart,
     isMatch: (pathname, search) =>
       pathname.startsWith("/shop/sales") &&
+      !pathname.startsWith("/shop/sales-history") &&
       !pathname.startsWith("/shop/sales/customers") &&
       !search.toUpperCase().includes("VIEW=CUSTOMERS"),
+  },
+  {
+    label: "Sales History",
+    href: "/shop/sales-history",
+    icon: ReceiptText,
+    isMatch: (pathname) => pathname.startsWith("/shop/sales-history"),
   },
   {
     label: "All Shop Sales",
@@ -77,7 +84,7 @@ export function ShopSubNav() {
 
   return (
     <div
-      className="flex items-center gap-1.5 overflow-x-auto snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap md:overflow-visible pb-2 border-b border-[#D9E0E8]"
+      className="flex lg:hidden items-center gap-1.5 overflow-x-auto snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap md:overflow-visible pb-2 border-b border-[#D9E0E8]"
       role="navigation"
       aria-label="Shop Management tabs"
     >

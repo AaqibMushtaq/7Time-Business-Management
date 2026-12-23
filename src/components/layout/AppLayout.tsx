@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from "react"
-import { Link, Outlet, useLocation } from "react-router-dom"
+import { useState, useEffect, useMemo, useContext } from "react"
+import { Link, Navigate, Outlet, useLocation } from "react-router-dom"
 import { useAuth } from "../auth/useAuth"
+import { RealtimeSyncContext } from "../realtime/RealtimeSyncContext"
 import { useModuleAccess } from "@/hooks/useModuleAccess"
 import type { ModuleKey } from "@/types/auth"
 import { 
@@ -25,7 +26,8 @@ import {
   PackagePlus,
   Handshake,
   ReceiptText,
-  Lock
+  Lock,
+  ExternalLink
 } from "lucide-react"
 import { Button } from "../ui/button"
 import { UpdateNotificationBanner } from "../common/UpdateNotificationBanner"
@@ -87,8 +89,16 @@ const rawNavGroups: NavGroupDef[] = [
         module: "shop_management",
         isActiveMatch: (pathname, search) =>
           pathname.startsWith("/shop/sales") &&
+          !pathname.startsWith("/shop/sales-history") &&
           !pathname.startsWith("/shop/sales/customers") &&
           !search.toUpperCase().includes("VIEW=CUSTOMERS"),
+      },
+      {
+        name: "Sales History",
+        href: "/shop/sales-history",
+        icon: ReceiptText,
+        module: "shop_management",
+        isActiveMatch: (pathname) => pathname.startsWith("/shop/sales-history"),
       },
       {
         name: "All Shop Sales",
@@ -163,6 +173,7 @@ interface SidebarContentProps {
   user: any
   profile: any
   isAdmin: boolean
+  isRetailCounterOnly: boolean
   hasModule: (key: ModuleKey) => boolean
   signOut: () => Promise<void>
   pathname: string
@@ -170,9 +181,30 @@ interface SidebarContentProps {
   onClose: () => void
 }
 
-function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, search, onClose }: SidebarContentProps) {
+function SidebarContent({ user, profile, isAdmin, isRetailCounterOnly, hasModule, signOut, pathname, search, onClose }: SidebarContentProps) {
   // Dynamically filter navigation groups based on active entitlements
   const filteredGroups = useMemo(() => {
+    if (isRetailCounterOnly) {
+      return [
+        {
+          name: "RETAIL COUNTER",
+          items: [
+            {
+              name: "Daily Retail Sales",
+              href: "/shop/sales",
+              icon: ShoppingCart,
+              isActiveMatch: (p: string) => p === "/shop/sales",
+            },
+            {
+              name: "Sales History",
+              href: "/shop/sales-history",
+              icon: ReceiptText,
+              isActiveMatch: (p: string) => p.startsWith("/shop/sales-history"),
+            },
+          ],
+        },
+      ]
+    }
     return rawNavGroups
       .map((group) => {
         const visibleItems = group.items.filter((item) => {
@@ -203,7 +235,7 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
         }
       })
       .filter((group) => group.items.length > 0)
-  }, [isAdmin, hasModule])
+  }, [isAdmin, hasModule, isRetailCounterOnly])
 
   const userDisplayName = profile?.full_name || user?.email || "Manager"
   const userRoleLabel = isAdmin ? "Enterprise Admin" : "Standard User"
@@ -278,9 +310,16 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
         </nav>
       </div>
       
-      {/* Workspace Context Switcher */}
+      {/* Workspace Context Switcher (static badge for Retail Counter staff) */}
       <div className="px-4 py-2.5 border-t border-slate-200/80 bg-slate-50/40">
-        <WorkspaceSelector variant="sidebar" />
+        {isRetailCounterOnly ? (
+          <div className="px-3 py-2 rounded-xl bg-blue-50/80 border border-blue-200 text-xs font-bold text-blue-800 flex items-center gap-2">
+            <Store className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+            <span className="truncate">7TIME Primary Enterprise</span>
+          </div>
+        ) : (
+          <WorkspaceSelector variant="sidebar" />
+        )}
       </div>
 
       {/* User & Version Footer */}
@@ -324,7 +363,7 @@ function SidebarContent({ user, profile, isAdmin, hasModule, signOut, pathname, 
   )
 }
 
-function getPageTitle(pathname: string, search = ""): string {
+function getPageTitle(pathname: string, search = "", isRetailCounterOnly = false): string {
   const viewParam = new URLSearchParams(search).get("view")?.toUpperCase() || ""
   if (pathname === "/") return "Executive Business Dashboard"
   if (pathname.startsWith("/assistant")) return "AI Assistant"
@@ -349,7 +388,8 @@ function getPageTitle(pathname: string, search = ""): string {
       return "Buying Dealers"
     }
     if (pathname.startsWith("/shop/all-sales")) return "All Shop Sales"
-    if (pathname.startsWith("/shop/sales")) return "Sales (Retail & Wholesale)"
+    if (pathname.startsWith("/shop/sales-history")) return isRetailCounterOnly ? "Sales History" : "Retail Sales History"
+    if (pathname.startsWith("/shop/sales")) return isRetailCounterOnly ? "Daily Retail Sales" : "Sales (Retail & Wholesale)"
     if (pathname.startsWith("/shop/purchases")) return "Buy & Add Stock"
     if (pathname.startsWith("/shop/inventory")) return "Shop Inventory"
     if (pathname.startsWith("/shop/expenses") || pathname.startsWith("/shop/investors")) return "Expenses & Partners"
@@ -368,11 +408,15 @@ function getPageTitle(pathname: string, search = ""): string {
 }
 
 export function AppLayout() {
-  const { signOut, user, profile } = useAuth()
-  const { hasModule, isAdmin } = useModuleAccess()
+  const { signOut, user, profile, currentWorkspace } = useAuth()
+  const { isConnected } = useContext(RealtimeSyncContext)
+  const { hasModule, isAdmin, isRetailCounterOnly } = useModuleAccess()
   const location = useLocation()
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [prevPathname, setPrevPathname] = useState(location.pathname)
+  const isStandalone = useMemo(() => {
+    return new URLSearchParams(location.search).get("standalone") === "1"
+  }, [location.search])
 
   // Close mobile menu on route change without cascading effect render
   if (location.pathname !== prevPathname) {
@@ -415,6 +459,31 @@ export function AppLayout() {
     }
   }, [isMobileMenuOpen])
 
+  // Strict 2-route lock for Retail Sales Counter accounts
+  if (
+    isRetailCounterOnly &&
+    location.pathname !== "/shop/sales" &&
+    !location.pathname.startsWith("/shop/sales-history")
+  ) {
+    return <Navigate to="/shop/sales" replace />
+  }
+
+  // Standalone pop-out window mode (?standalone=1) hides app chrome
+  if (isStandalone && location.pathname.startsWith("/shop/sales-history")) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 p-3 sm:p-5">
+        <div className="w-full max-w-[1400px] mx-auto min-w-0">
+          <Outlet />
+        </div>
+      </div>
+    )
+  }
+
+  const openHistoryPopout = () => {
+    const base = `${window.location.origin}${window.location.pathname}`
+    window.open(`${base}#/shop/sales-history?standalone=1`, "_blank", "noopener,noreferrer")
+  }
+
   return (
     <div className="flex h-screen bg-[#F8FAFC] text-slate-900 overflow-hidden">
       {/* Mobile Menu Overlay */}
@@ -442,6 +511,7 @@ export function AppLayout() {
           user={user} 
           profile={profile}
           isAdmin={isAdmin}
+          isRetailCounterOnly={isRetailCounterOnly}
           hasModule={hasModule}
           signOut={signOut} 
           pathname={location.pathname}
@@ -459,13 +529,38 @@ export function AppLayout() {
         <header className="hidden lg:flex items-center justify-between h-14 px-5 xl:px-6 bg-white/90 backdrop-blur-xs border-b border-slate-200/80 shrink-0 sticky top-0 z-30 gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-sm font-bold text-slate-900 tracking-tight truncate">
-              {getPageTitle(location.pathname, location.search)}
+              {getPageTitle(location.pathname, location.search, isRetailCounterOnly)}
             </span>
             <div className="h-4 w-px bg-slate-200 hidden md:block shrink-0" />
-            <WorkspaceSelector variant="header" />
+            {isRetailCounterOnly ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-xs font-bold text-blue-800 shrink-0">
+                <Store className="h-3 w-3 text-blue-600" />
+                {currentWorkspace?.workspace_type === "BUSINESS"
+                  ? currentWorkspace.name
+                  : "7TIME Primary Enterprise"}
+              </span>
+            ) : (
+              <WorkspaceSelector variant="header" />
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {isRetailCounterOnly && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                  isConnected
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : "bg-amber-50 text-amber-700 border-amber-200"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    isConnected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                  }`}
+                />
+                {isConnected ? "Live Sync" : "Reconnecting..."}
+              </span>
+            )}
             {/* Version & Sync Status */}
             <button
               type="button"
@@ -491,6 +586,56 @@ export function AppLayout() {
         </header>
 
         {/* Mobile Header */}
+        {isRetailCounterOnly ? (
+          <header className="lg:hidden bg-white border-b border-slate-200/80 shrink-0 sticky top-0 z-30">
+            <div className="flex items-center justify-between h-12 px-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="7TIME Logo" className="w-6 h-6 rounded-md shrink-0" />
+                <span className="font-bold text-xs text-slate-900 truncate">Retail Sales • Live</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={openHistoryPopout}
+                  aria-label="Open Sales History in new window"
+                  className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-rose-600 cursor-pointer"
+                >
+                  <LogOut className="h-3 w-3" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-1 px-3 pb-2">
+              <Link
+                to="/shop/sales"
+                className={`text-center py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  location.pathname === "/shop/sales"
+                    ? "bg-[#2563EB] text-white"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                New Bill
+              </Link>
+              <Link
+                to="/shop/sales-history"
+                className={`text-center py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  location.pathname.startsWith("/shop/sales-history")
+                    ? "bg-[#2563EB] text-white"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                Sales History
+              </Link>
+            </div>
+          </header>
+        ) : (
         <header className="lg:hidden flex items-center justify-between h-16 px-4 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 shrink-0 sticky top-0 z-30">
           <div className="flex items-center min-w-0">
             <button
@@ -522,6 +667,7 @@ export function AppLayout() {
             <span>v{getCurrentAppVersion()}</span>
           </button>
         </header>
+        )}
 
         <main className="flex-1 w-full min-w-0 overflow-y-auto p-3.5 sm:p-5 lg:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] bg-[#F8FAFC]">
           <div className="w-full max-w-[1600px] mx-auto min-w-0">

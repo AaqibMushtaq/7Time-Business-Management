@@ -1438,29 +1438,41 @@ export function buildShopInvoiceShareText(invoice: {
   customerName: string
   paymentMethod: string
   amountPaid: number
+  discountTotal?: number
   items: Array<{
     productName: string
     baseQuantity: number
     catalogUnit: string
     sellingRate: number
+    discountAmount?: number
     lineTotal: number
   }>
 }): string {
-  const subtotal = sumINR(invoice.items.map((it) => it.lineTotal))
-  const paid = Math.min(subtotal, Math.max(0, roundINR(invoice.amountPaid)))
-  const balanceDue = Math.max(0, subtractINR(subtotal, paid))
+  const netTotal = sumINR(invoice.items.map((it) => it.lineTotal))
+  const itemDiscountSum = sumINR(invoice.items.map((it) => Math.max(0, roundINR(Number(it.discountAmount || 0)))))
+  const discountTotal =
+    invoice.discountTotal !== undefined
+      ? Math.max(0, roundINR(Number(invoice.discountTotal || 0)))
+      : itemDiscountSum
+  const grossSubtotal = roundINR(netTotal + discountTotal)
+  const paid = Math.min(netTotal, Math.max(0, roundINR(invoice.amountPaid)))
+  const balanceDue = Math.max(0, subtractINR(netTotal, paid))
   const lines = [
     "7TIME Business Management - SALES INVOICE",
     `Invoice: ${invoice.invoiceNumber || "Draft"} (${invoice.saleType})`,
     `Date: ${invoice.saleDate}`,
     `Bill To: ${invoice.customerName || "Walk-in / Cash Customer"}`,
     "--------------------------------",
-    ...invoice.items.map(
-      (it, idx) =>
-        `${idx + 1}. ${it.productName} — ${formatCustomerInvoiceQuantity(it.baseQuantity, it.catalogUnit)} × ${formatINR(it.sellingRate)}/${normalizePurchaseUnitLabel(it.catalogUnit)} = ${formatINR(it.lineTotal)}`
-    ),
+    ...invoice.items.map((it, idx) => {
+      const disc = Math.max(0, roundINR(Number(it.discountAmount || 0)))
+      const discSuffix = disc > 0 ? ` (Disc -${formatINR(disc)})` : ""
+      return `${idx + 1}. ${it.productName} — ${formatCustomerInvoiceQuantity(it.baseQuantity, it.catalogUnit)} × ${formatINR(it.sellingRate)}/${normalizePurchaseUnitLabel(it.catalogUnit)}${discSuffix} = ${formatINR(it.lineTotal)}`
+    }),
     "--------------------------------",
-    `Grand Total: ${formatINR(subtotal)}`,
+    ...(discountTotal > 0
+      ? [`Subtotal: ${formatINR(grossSubtotal)}`, `Discount: -${formatINR(discountTotal)}`]
+      : []),
+    `Grand Total: ${formatINR(netTotal)}`,
     `Paid (${invoice.paymentMethod}): ${formatINR(paid)}`,
     balanceDue > 0 ? `Balance Due: ${formatINR(balanceDue)}` : "Status: Paid in Full",
     "Thank you for your business!",
